@@ -18,19 +18,20 @@ use std::time::Duration;
 
 const STOPS: [&str; 27] = [
     "f/1.4", "f/1.6", "f/1.8", "f/2.0", "f/2.2", "f/2.5", "f/2.8", "f/3.2",
-    "f/3.6", "f/4.0", "f/4.5", "f/5.0", "f/5.6", "f/6.3", "f/7.1", "f/8",
-    "f/9", "f/10", "f/11", "f/13", "f/14", "f/16", "f/18", "f/20", "f/22",
-    "f/25", "f/28",
+    "f/3.5", "f/4.0", "f/4.5", "f/5.0", "f/5.6", "f/6.3", "f/7.1", "f/8.0",
+    "f/9.0", "f/10", "f/11", "f/13", "f/14", "f/16", "f/18", "f/20", "f/22",
+    "f/25", "f/29",
 ];
 
 pub enum Command {
     Rescan,
-    Flash { path: PathBuf, manifest: Option<PathBuf> },
-    WriteParams { path: PathBuf, changes: Vec<CfgChange> },
+    /// Flash the image, then write the table's names/exit pupils to the
+    /// device -- one button, two verified passes.
+    FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange> },
 }
 
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -52,6 +53,44 @@ enum Phase {
     Replug,
 }
 
+/// Mockup A palette (docs/superpowers/specs/2026-12-08-ui-restyle-design.md)
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(31, 111, 235);
+const DARK_BG: egui::Color32 = egui::Color32::from_rgb(22, 27, 34);
+const DARK_CARD: egui::Color32 = egui::Color32::from_rgb(30, 34, 41);
+const DARK_STROKE: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
+const DARK_TEXT: egui::Color32 = egui::Color32::from_rgb(201, 209, 217);
+const DARK_WEAK: egui::Color32 = egui::Color32::from_rgb(139, 148, 158);
+const LIGHT_BG: egui::Color32 = egui::Color32::from_rgb(244, 246, 248);
+const LIGHT_STROKE: egui::Color32 = egui::Color32::from_rgb(226, 230, 234);
+const LIGHT_TEXT: egui::Color32 = egui::Color32::from_rgb(51, 51, 51);
+
+fn status_ok(dark: bool) -> egui::Color32 {
+    if dark { egui::Color32::from_rgb(63, 185, 80) } else { egui::Color32::from_rgb(26, 127, 55) }
+}
+
+fn status_err(dark: bool) -> egui::Color32 {
+    if dark { egui::Color32::from_rgb(248, 81, 73) } else { egui::Color32::from_rgb(207, 34, 46) }
+}
+
+fn visuals(dark: bool) -> egui::Visuals {
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let (bg, text) = if dark { (DARK_BG, DARK_TEXT) } else { (LIGHT_BG, LIGHT_TEXT) };
+    v.panel_fill = bg;
+    v.window_fill = bg;
+    v.extreme_bg_color = if dark { DARK_CARD } else { egui::Color32::WHITE };
+    v.faint_bg_color = if dark { DARK_CARD } else { LIGHT_STROKE };
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, if dark { DARK_STROKE } else { LIGHT_STROKE });
+    v.selection.bg_fill = ACCENT;
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    v.override_text_color = Some(text);
+    if dark {
+        v.widgets.inactive.bg_fill = DARK_CARD;
+        v.widgets.inactive.weak_bg_fill = DARK_CARD;
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, DARK_STROKE);
+    }
+    v
+}
+
 pub struct App {
     rx: mpsc::Receiver<Msg>,
     cmd_tx: Sender<Command>,
@@ -62,17 +101,20 @@ pub struct App {
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
     image_path: Option<PathBuf>,
-    hw: u32,
-    selected_preset: Option<usize>,
     manifest_path: Option<PathBuf>,
     device_lens: Option<u8>,
-    device_hw: Option<u32>,
     device_journal: Option<Vec<(u16, u16)>>,
+    device_names: Vec<(u16, String)>,
     lang_zh: bool,
+    dark: bool,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // light theme at startup -- egui otherwise follows the system,
+        // which would land dark users in the dark with a mismatched button
+        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        rust_i18n::set_locale("zh");
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
@@ -92,13 +134,12 @@ impl App {
             rows,
             sidecar_path: None,
             image_path: None,
-            hw: 2,
-            selected_preset: None,
             manifest_path: None,
             device_lens: None,
-            device_hw: None,
             device_journal: None,
-            lang_zh: rust_i18n::locale().starts_with("zh"),
+            device_names: Vec::new(),
+            lang_zh: true,
+            dark: false,
         }
     }
 
@@ -109,17 +150,27 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, hw, journal } => {
+                Msg::Params { version, lens, journal, names } => {
                     self.version = Some(version);
                     self.device_lens = lens;
-                    self.device_hw = hw;
+                    // journal values seed the table's xpd column; rows the
+                    // device has no calibration for stay blank.  Device
+                    // names win too; a focal the device has no name for
+                    // keeps whatever the sidecar/image provided.
+                    if let Some(j) = &journal {
+                        for (i, row) in self.rows.iter_mut().enumerate() {
+                            row.xpd = ea9up_core::cfg::journal_get(j, FOCALS[i])
+                                .map(|v| v.to_string())
+                                .unwrap_or_default();
+                        }
+                    }
+                    for (f, n) in &names {
+                        if let Some(i) = FOCALS.iter().position(|&f2| f2 == *f) {
+                            self.rows[i].name = n.clone();
+                        }
+                    }
+                    self.device_names = names;
                     self.device_journal = journal;
-                    if let Some(i) = lens {
-                        self.selected_preset.get_or_insert(i as usize);
-                    }
-                    if let Some(h) = hw {
-                        self.hw = h;
-                    }
                     self.phase = Phase::Idle;
                 }
                 Msg::NoDevice => {
@@ -178,13 +229,6 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                     CfgValue::U32(i) => Some(i as u8),
                                     _ => None,
                                 }),
-                            hw: ea9up_core::cfg::decode_region(&st.cfg)
-                                .into_iter()
-                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_HW)
-                                .and_then(|(_, v, _)| match v {
-                                    CfgValue::U32(i) => Some(i),
-                                    _ => None,
-                                }),
                             journal: ea9up_core::cfg::decode_region(&st.cfg)
                                 .into_iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_CALRES)
@@ -192,21 +236,24 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                     CfgValue::Journal(j) => Some(j),
                                     _ => None,
                                 }),
+                            names: ea9up_core::cfg::decode_names(&st.cfg),
                         });
                     }
                     Err(e) => report(&tx, &e),
                 },
             },
-            Command::Flash { path, manifest } => {
+            Command::FlashAndWrite { path, manifest, changes } => {
                 let _ = tx.send(Msg::Busy);
                 if let Err(e) = do_flash(&path, manifest.as_deref(), &tx, &open) {
                     report(&tx, &e);
+                    continue;
                 }
-            }
-            Command::WriteParams { path, changes } => {
-                let _ = tx.send(Msg::Busy);
-                if let Err(e) = do_write(&path, changes, &tx, &open) {
-                    report(&tx, &e);
+                // the freshly flashed image is the installed one now, so
+                // the write pass matches; nothing to write -> one pass only
+                if !changes.is_empty() {
+                    if let Err(e) = do_write(&path, changes, &tx, &open) {
+                        report(&tx, &e);
+                    }
                 }
             }
         }
@@ -358,6 +405,17 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.heading(t!("app_title"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(if self.dark { t!("light_mode") } else { t!("dark_mode") })
+                        .clicked()
+                    {
+                        self.dark = !self.dark;
+                        ctx.set_visuals(if self.dark {
+                            egui::Visuals::dark()
+                        } else {
+                            egui::Visuals::light()
+                        });
+                    }
                     if ui.button(if self.lang_zh { "English" } else { "中文" }).clicked() {
                         self.lang_zh = !self.lang_zh;
                         rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
@@ -413,7 +471,7 @@ impl App {
         });
     }
 
-    fn flash_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn flash_section(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         ui.group(|ui| {
             ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).weak());
             ui.horizontal(|ui| {
@@ -435,20 +493,6 @@ impl App {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                let mlabel = self
-                    .manifest_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| t!("no_manifest").to_string());
-                ui.label(mlabel);
-                if ui.add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest"))).clicked() {
-                    self.manifest_path = rfd::FileDialog::new()
-                        .add_filter("json", &["json"])
-                        .pick_file();
-                }
-                ui.label(egui::RichText::new(t!("manifest_hint")).weak());
-            });
             match self.phase {
                 Phase::Working if self.progress > 0.0 => {
                     ui.add(egui::ProgressBar::new(self.progress.clamp(0.0, 1.0)).show_percentage());
@@ -457,22 +501,7 @@ impl App {
                 Phase::Replug => {
                     ui.label(t!("replug_wait"));
                 }
-                _ => {
-                    ui.label(egui::RichText::new(t!("flash_warn")).weak());
-                }
-            }
-            let flash_clicked = ui.add_enabled(
-                !self.locked() && self.image_path.is_some(),
-                egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()),
-            );
-            if flash_clicked.clicked() {
-                self.phase = Phase::Working;
-                self.progress = 0.0;
-                self.last_error = None;
-                let path = self.image_path.clone().unwrap();
-                let manifest = self.manifest_path.clone();
-                self.cmd_tx.send(Command::Flash { path, manifest }).ok();
-                ctx.request_repaint();
+                _ => {}
             }
         });
     }
@@ -483,24 +512,6 @@ impl App {
             if let Some(i) = self.device_lens {
                 ui.label(t!("current_preset", stop = STOPS[i as usize]));
             }
-            ui.horizontal(|ui| {
-                ui.label(t!("choose_preset"));
-                let selected = self.selected_preset.unwrap_or(11);
-                egui::ComboBox::from_id_salt("preset")
-                    .selected_text(format!("{} · {} mm", STOPS[selected], FOCALS[selected]))
-                    .show_ui(ui, |ui| {
-                        for (i, stop) in STOPS.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_preset, Some(i), format!("{stop} · {} mm", FOCALS[i]));
-                        }
-                    });
-                ui.label(t!("hardware_version"));
-                egui::ComboBox::from_id_salt("hw")
-                    .selected_text(format!("v{}", self.hw))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.hw, 2, "v2");
-                        ui.selectable_value(&mut self.hw, 1, "v1");
-                    });
-            });
             if let Some(j) = &self.device_journal {
                 let shown: Vec<String> = FOCALS
                     .iter()
@@ -513,43 +524,77 @@ impl App {
                 }
             }
             ui.add_space(4.0);
-            ui.label(t!("preset_table_title"));
             let locked = self.locked();
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                egui::Grid::new("presets").striped(true).num_columns(4).show(ui, |ui| {
-                    ui.strong(t!("col_stop"));
-                    ui.strong(t!("col_focal"));
-                    ui.strong(t!("col_name"));
-                    ui.strong(t!("col_xpd"));
-                    ui.end_row();
+            // one table with a sticky header -- the columns align because
+            // header and body are the same table, not two grids
+            egui_extras::TableBuilder::new(ui)
+                .id_salt("presets")
+                .striped(true)
+                .vscroll(true)
+                .max_scroll_height(300.0)
+                .column(egui_extras::Column::auto())
+                .column(egui_extras::Column::auto().clip(true))
+                .column(egui_extras::Column::auto().clip(true))
+                .column(egui_extras::Column::auto())
+                .header(20.0, |mut h| {
+                    h.col(|ui| { ui.strong(t!("col_stop")); });
+                    h.col(|ui| { ui.strong(t!("col_focal")); });
+                    h.col(|ui| { ui.strong(t!("col_name")); });
+                    h.col(|ui| { ui.strong(t!("col_xpd")); });
+                })
+                .body(|mut body| {
                     for (i, row) in self.rows.iter_mut().enumerate() {
-                        ui.add_enabled(false, egui::Label::new(STOPS[i]));
-                        ui.add_enabled(
-                            !locked,
-                            egui::TextEdit::singleline(&mut row.user_focal).desired_width(70.0),
-                        );
-                        ui.add_enabled(
-                            !locked,
-                            egui::TextEdit::singleline(&mut row.name).desired_width(260.0),
-                        );
-                        ui.add_enabled(
-                            !locked,
-                            egui::TextEdit::singleline(&mut row.xpd).desired_width(70.0),
-                        );
-                        ui.end_row();
+                        body.row(24.0, |mut r| {
+                            r.col(|ui| { ui.add_enabled(false, egui::Label::new(STOPS[i])); });
+                            r.col(|ui| {
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.user_focal)
+                                        .desired_width(70.0),
+                                );
+                            });
+                            r.col(|ui| {
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.name)
+                                        .desired_width(260.0),
+                                );
+                            });
+                            r.col(|ui| {
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.xpd)
+                                        .desired_width(70.0),
+                                );
+                            });
+                        });
                     }
                 });
-            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!locked, egui::Button::new(t!("save_sidecar"))).clicked() {
                     self.save_sidecar();
                 }
-                let write_clicked = ui.add_enabled(
+                let flash_clicked = ui.add_enabled(
                     !locked && self.image_path.is_some(),
-                    egui::Button::new(egui::RichText::new(t!("write_params_btn")).strong()),
+                    egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()),
                 );
-                if write_clicked.clicked() {
-                    self.start_write(ctx);
+                if flash_clicked.clicked() {
+                    // one button: flash the image, then write the table's
+                    // names/exit pupils -- the table must validate first
+                    match self.collect_changes() {
+                        Err(e) => self.last_error = Some(e),
+                        Ok(changes) => {
+                            self.phase = Phase::Working;
+                            self.progress = 0.0;
+                            self.last_error = None;
+                            let path = self.image_path.clone().unwrap();
+                            let manifest = self.manifest_path.clone();
+                            self.cmd_tx
+                                .send(Command::FlashAndWrite { path, manifest, changes })
+                                .ok();
+                            ctx.request_repaint();
+                        }
+                    }
                 }
             });
         });
@@ -608,25 +653,28 @@ impl App {
         self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
     }
 
-    fn start_write(&mut self, _ctx: &egui::Context) {
-        let Some(image_path) = self.image_path.clone() else { return };
-        // Validate every row BEFORE any byte leaves -- fail loud, name the row.
+    /// Validate the table and turn it into cfg changes -- empty when the
+    /// table matches the device (the flash pass then runs alone).  Errors
+    /// name the offending row BEFORE any byte leaves.
+    fn collect_changes(&self) -> std::result::Result<Vec<CfgChange>, String> {
         let mut changes = Vec::new();
-        if let Some(i) = self.selected_preset {
-            if Some(i as u8) != self.device_lens {
-                changes.push(CfgChange::SetLens(i as u8));
-            }
-        }
-        if self.hw != self.device_hw.unwrap_or(self.hw) || self.device_hw.is_none() {
-            changes.push(CfgChange::SetHw(self.hw));
+        // write the name table only when it differs from the device's, so an
+        // exit-pupil-only edit never wipes stored names
+        let names: Vec<(u16, String)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|&(_, r)| !r.name.trim().is_empty())
+            .map(|(i, r)| (FOCALS[i], r.name.trim().to_string()))
+            .collect();
+        if names != self.device_names {
+            changes.push(CfgChange::SetNames(names));
         }
         for (i, row) in self.rows.iter().enumerate() {
             let user_focal = row.user_focal.trim().parse::<u16>().ok();
             if let Some(f) = user_focal {
                 if f != FOCALS[i] {
-                    self.last_error =
-                        Some(t!("focal_mismatch_warn", user = f, preset = FOCALS[i]).to_string());
-                    return;
+                    return Err(t!("focal_mismatch_warn", user = f, preset = FOCALS[i]).to_string());
                 }
             }
             let xpd = row.xpd.trim();
@@ -636,23 +684,12 @@ impl App {
                         changes.push(CfgChange::SetExitPupil { focal: FOCALS[i], value: v });
                     }
                     _ => {
-                        self.last_error =
-                            Some(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
-                        return;
+                        return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
                     }
                 }
             }
         }
-        if changes.is_empty() {
-            self.last_error = Some(t!("nothing_to_write").to_string());
-            return;
-        }
-        self.phase = Phase::Working;
-        self.progress = 0.0;
-        self.last_error = None;
-        self.cmd_tx
-            .send(Command::WriteParams { path: image_path, changes })
-            .ok();
+        Ok(changes)
     }
 
 }
@@ -696,6 +733,23 @@ mod i18n_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    /// Status colors must stay readable on their own background in BOTH
+    /// modes -- DARK_GREEN on the dark palette was the old bug.
+    #[test]
+    fn theme_status_colors_differ_from_background_in_both_modes() {
+        for dark in [true, false] {
+            let bg = if dark { DARK_BG } else { LIGHT_BG };
+            assert_ne!(status_ok(dark), status_err(dark));
+            assert_ne!(status_ok(dark), bg);
+            assert_ne!(status_err(dark), bg);
+        }
+        assert_eq!(ACCENT, egui::Color32::from_rgb(31, 111, 235));
     }
 }
 
