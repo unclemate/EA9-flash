@@ -456,7 +456,7 @@ impl eframe::App for App {
         });
 
         if self.show_about {
-            egui::Window::new(t!("about"))
+            let win = egui::Window::new(t!("about"))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
                 .resizable(false)
                 .collapsible(false)
@@ -466,6 +466,12 @@ impl eframe::App for App {
                     ui.label("玛特大叔");
                     ui.hyperlink_to("https://github.com/unclemate", "https://github.com/unclemate");
                 });
+            // click outside the window closes it
+            let inside = win.and_then(|w| w.response.rect.contains(ctx.input(|i| i.pointer.interact_pos())));
+            let clicked = ctx.input(|i| i.pointer.any_click());
+            if clicked && inside == Some(false) {
+                self.show_about = false;
+            }
         }
 
         egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
