@@ -52,3 +52,5 @@ dark_mode: "Dark"
 light_mode: "Light"
 about: "About"
 # author: 玛特大叔 (https://github.com/unclemate)
+err_permission_macos: "The adapter is present but macOS refuses access -- allow this app under System Settings > Privacy & Security > Input Monitoring, then replug"
+err_permission_windows: "The adapter is present but Windows refuses access -- close the program using the device and retry, or replug"

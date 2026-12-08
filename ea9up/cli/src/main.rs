@@ -271,7 +271,7 @@ fn wait_for_device(
         match open_device() {
             Ok(_) if !disconnected => std::thread::sleep(Duration::from_secs(1)),
             Ok(_) => {
-                std::thread::sleep(Duration::from_millis(800));
+                std::thread::sleep(transport_hid::replug_settle());
                 return open_device();
             }
             Err(Error::NoDevice) => {

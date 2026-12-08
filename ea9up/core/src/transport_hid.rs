@@ -25,13 +25,34 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
         1 => {}
         _ => return Err(Error::MultipleDevices(found)),
     }
-    let dev = api.open(vid, pid).map_err(|e| match &e {
-        hidapi::HidError::HidApiError { .. } if e.to_string().to_lowercase().contains("permission") => {
-            Error::Permission
-        }
-        _ => hid_err(e),
-    })?;
+    // open the enumerated PATH, not vid/pid again: on Windows one physical
+    // device can list several HID collections, so a vid/pid re-open would
+    // race whichever entry hidapi picks first
+    let dev = api.open_path(std::ffi::CString::new(found[0].clone()).unwrap().as_c_str()).map_err(classify_open_err)?;
     Ok(HidTransport { dev })
+}
+
+/// Replug settle time: Windows HID re-enumeration is slower than Linux
+/// hidraw, so the "device is back and readable" pause is longer there.
+pub fn replug_settle() -> std::time::Duration {
+    if cfg!(target_os = "windows") {
+        std::time::Duration::from_millis(1500)
+    } else {
+        std::time::Duration::from_millis(800)
+    }
+}
+
+/// Map open failures to the right error class.  The "permission" wording is
+/// Linux's; macOS (TCC) and Windows word denials differently.
+fn classify_open_err(e: hidapi::HidError) -> Error {
+    let s = e.to_string().to_lowercase();
+    let denied = s.contains("permission")
+        || s.contains("access denied")
+        || s.contains("access is denied")
+        || s.contains("may not open")
+        || (cfg!(target_os = "macos") && (s.contains("iohid") || s.contains("not opened")))
+        || (cfg!(target_os = "windows") && s.contains("in use by another"));
+    if denied { Error::Permission } else { hid_err(e) }
 }
 
 fn hid_err(e: hidapi::HidError) -> Error {

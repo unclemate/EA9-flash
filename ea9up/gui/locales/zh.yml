@@ -51,3 +51,5 @@ err_permission: "找到了适配器但当前用户无权打开——安装 udev 
 dark_mode: "深色"
 light_mode: "浅色"
 about: "关于"
+err_permission_macos: "找到了适配器但 macOS 拒绝访问——在 系统设置 → 隐私与安全性 → 输入监控 中允许本应用，然后重新插拔"
+err_permission_windows: "找到了适配器但 Windows 拒绝访问——关闭占用该设备的程序后重试，或重新插拔"

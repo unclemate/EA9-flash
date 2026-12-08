@@ -406,7 +406,7 @@ fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> 
     for _ in 0..240 {
         match open() {
             Ok(p) if disconnected => {
-                std::thread::sleep(Duration::from_millis(800));
+                std::thread::sleep(transport_hid::replug_settle());
                 return Ok(p);
             }
             Ok(_) => std::thread::sleep(Duration::from_secs(1)),
@@ -852,7 +852,11 @@ fn localize_error(raw: &str) -> String {
     // Error detail strings stay English (engineering detail); the classes a
     // user must act on get a localized lead-in so the recovery is readable.
     if raw.contains("may not open it") {
-        return t!("err_permission").to_string();
+        return match std::env::consts::OS {
+            "macos" => t!("err_permission_macos").to_string(),
+            "windows" => t!("err_permission_windows").to_string(),
+            _ => t!("err_permission").to_string(),
+        };
     }
     if raw.contains("no adapter") {
         return format!("{} -- {}", t!("no_device"), t!("no_device_hint"));
