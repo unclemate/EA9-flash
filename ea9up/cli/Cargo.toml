@@ -1,0 +1,12 @@
+[package]
+name = "ea9up-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ea9up-cli"
+path = "src/main.rs"
+
+[dependencies]
+ea9up-core = { path = "../core" }
+sha2 = "0.10"

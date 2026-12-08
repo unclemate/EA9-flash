@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>ea9up UI 原型 / UI mockup</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1c2733; --sub:#61707e; --line:#d9dfe6;
+          --accent:#0b66c3; --ok:#1d8a4e; --warn:#c92a2a; --chipbg:#eef3f9; }
+  * { box-sizing:border-box; font-family:"Segoe UI","PingFang SC","Noto Sans SC",sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-size:14px; }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:12px 24px;
+           display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .lang { margin-left:auto; }
+  button.langbtn { border:1px solid var(--line); background:var(--card); padding:4px 12px;
+                   border-radius:6px; cursor:pointer; }
+  button.langbtn.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  main { max-width:860px; margin:24px auto; display:grid; gap:16px; }
+  section.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; }
+  section.card h2 { font-size:14px; margin:0 0 12px; color:var(--sub); font-weight:600;
+                    text-transform:uppercase; letter-spacing:.05em; }
+  .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .chip { background:var(--chipbg); border-radius:12px; padding:3px 12px; font-size:13px; }
+  .chip.ok { color:var(--ok); } .chip.warn { color:var(--warn); }
+  .btn { border:1px solid var(--line); background:var(--card); padding:7px 18px; border-radius:7px;
+         cursor:pointer; font-size:14px; }
+  .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.danger { background:var(--warn); color:#fff; border-color:var(--warn); }
+  .btn[disabled] { opacity:.45; cursor:not-allowed; }
+  input[type=text], select { border:1px solid var(--line); border-radius:6px; padding:6px 10px; font-size:14px; }
+  .progress { flex:1; height:10px; background:#e8ebef; border-radius:5px; overflow:hidden; }
+  .progress > div { height:100%; background:var(--accent); width:64%; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th { text-align:left; color:var(--sub); font-weight:600; border-bottom:1px solid var(--line);
+       padding:6px 8px; }
+  td { border-bottom:1px solid #eef1f4; padding:5px 8px; }
+  td input[type=text] { width:100%; border:1px solid transparent; background:transparent; }
+  td input[type=text]:hover, td input[type=text]:focus { border-color:var(--line); background:#fff; }
+  .note { background:#fff8e6; border:1px solid #f0d98c; border-radius:8px; padding:10px 14px;
+          color:#7a5b00; font-size:13px; }
+  .overlay { position:fixed; inset:0; background:rgba(20,30,40,.45); display:flex;
+             align-items:center; justify-content:center; }
+  .overlay .card { width:420px; text-align:center; }
+  .spinner { width:36px; height:36px; border:3px solid #d7dee6; border-top-color:var(--accent);
+             border-radius:50%; margin:0 auto 12px; animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .statebar { font-size:12px; color:var(--sub); }
+  .screens { display:grid; gap:28px; }
+  .screens > div > h3 { margin:0 0 8px; font-size:15px; }
+  .hidden { display:none; }
+  [data-en] { display:none; }
+  body.en [data-zh] { display:none; }
+  body.en [data-en] { display:inline; }
+  body.en [data-en-block] { display:block; }
+  [data-en-block] { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ea9up <span style="color:var(--sub);font-weight:400">— LM-EA9 安装器</span><span data-en style="color:var(--sub);font-weight:400">— LM-EA9 installer</span></h1>
+  <div class="lang">
+    <button class="langbtn active" onclick="setLang('zh')">中文</button>
+    <button class="langbtn" onclick="setLang('en')">English</button>
+  </div>
+</header>
+
+<main>
+<div class="statebar">
+  <span data-zh>原型共 6 个画面：① 空闲（已连接）② 设备未找到 ③ 多设备 ④ 刷机中 ⑤ 锁定+重插校验 ⑥ 失败与恢复。评述请指出布局、措辞、缺漏。</span>
+  <span data-en-block>The mockup has 6 screens: (1) idle connected (2) no device (3) multiple devices (4) flashing (5) locked + replug/verify (6) failure &amp; recovery. Tell me what to change.</span>
+</div>
+
+<div class="screens">
+
+<!-- Screen 1: idle connected -->
+<div>
+<h3>① 空闲 · 已连接 / Idle · connected</h3>
+<section class="card">
+  <h2><span data-zh>设备</span><span data-en>Device</span></h2>
+  <div class="row">
+    <span class="chip ok">● <span data-zh>已连接</span><span data-en>Connected</span></span>
+    <span class="chip"><span data-zh>固件</span><span data-en>Firmware</span> 1.8.0</span>
+    <span class="chip"><span data-zh>序列</span><span data-en>Serial</span> —</span>
+    <span style="flex:1"></span>
+    <span data-zh>相机必须已断开物理连接</span><span data-en>Camera must be physically disconnected</span>
+  </div>
+</section>
+
+<section class="card">
+  <h2><span data-zh>固件刷写</span><span data-en>Flash firmware</span></h2>
+  <div class="row">
+    <input type="text" value="/home/user/ea9-rebuild-release.bin" style="flex:1" readonly>
+    <button class="btn"><span data-zh>选择镜像…</span><span data-en>Browse…</span></button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <span class="chip ok">✓ <span data-zh>向量表与镜头表校验通过</span><span data-en>Vector &amp; lens table verified</span></span>
+    <span class="chip"><span data-zh>版本</span><span data-en>Version</span> 1.9.0 (manifest)</span>
+    <span style="flex:1"></span>
+    <button class="btn primary"><span data-zh>刷写固件</span><span data-en>Flash firmware</span></button>
+  </div>
+  <div class="note" style="margin-top:12px">
+    <span data-zh>⚠ 刷写期间请勿断电、勿拔 USB、勿连接相机。</span>
+    <span data-en-block>⚠ Do not power off, unplug USB, or attach a camera during the flash.</span>
+  </div>
+</section>
+
+<section class="card">
+  <h2><span data-zh>参数</span><span data-en>Parameters</span></h2>
+  <div class="row">
+    <label><span data-zh>硬件版本</span><span data-en>Hardware version</span></label>
+    <select><option>v2</option><option>v1</option></select>
+    <span style="flex:1"></span>
+    <button class="btn primary"><span data-zh>写入参数</span><span data-en>Write parameters</span></button>
+  </div>
+  <h2 style="margin-top:16px"><span data-zh>镜头预设表（转盘档位 f/1.4–f/28，1/3 档 × 27；f/32 为校准档，不在此列）</span><span data-en>Lens preset table (dial stops f/1.4–f/28, 1/3-step × 27; f/32 is the calibration stop)</span></h2>
+  <table>
+    <tr>
+      <th><span data-zh>档位</span><span data-en>Stop</span></th>
+      <th><span data-zh>焦距 mm（可填）</span><span data-en>Focal mm (editable)</span></th>
+      <th><span data-zh>镜头名称（可填）</span><span data-en>Lens name (editable)</span></th>
+      <th><span data-zh>出瞳距（可填）</span><span data-en>Exit pupil (editable)</span></th>
+    </tr>
+    <tr><td>f/1.4</td><td><input type="text" value="14"></td><td><input type="text" value="Voigtlander 14/2.5"></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/1.6</td><td><input type="text" value="15"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/2.0</td><td><input type="text" value="21"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/2.2</td><td><input type="text" value="24"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/2.8</td><td><input type="text" value="28"></td><td><input type="text" value="Elmarit 28"></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/4.0</td><td><input type="text" value="35"></td><td><input type="text" value="Summicron 35 (cal 650)"></td><td><input type="text" value="650"></td></tr>
+    <tr><td>f/5.0</td><td><input type="text" value="50"></td><td><input type="text" value="Summicron 50"></td><td><input type="text" value="720"></td></tr>
+    <tr><td>f/6.3</td><td><input type="text" value="60"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/7.1</td><td><input type="text" value="75"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/9.0</td><td><input type="text" value="90"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/13</td><td><input type="text" value="135"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/18</td><td><input type="text" value="200"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td>f/28</td><td><input type="text" value="280"></td><td><input type="text" value=""></td><td><input type="text" value=""></td></tr>
+    <tr><td><span data-zh>… 共 27 行</span><span data-en>… 27 rows total</span></td><td></td><td></td><td></td></tr>
+  </table>
+  <div class="row" style="margin-top:10px">
+    <button class="btn"><span data-zh>保存（写入 sidecar）</span><span data-en>Save (to sidecar)</span></button>
+    <button class="btn primary"><span data-zh>保存并写入设备</span><span data-en>Save &amp; write to device</span></button>
+    <span class="statebar"><span data-zh>当前使用：f/5.0 槽（50 mm）</span><span data-en>In use: f/5.0 slot (50 mm)</span></span>
+  </div>
+</section>
+</div>
+
+<!-- Screen 2: no device -->
+<div>
+<h3>② 设备未找到 / No device</h3>
+<section class="card">
+  <h2><span data-zh>设备</span><span data-en>Device</span></h2>
+  <div class="row">
+    <span class="chip warn">● <span data-zh>未找到适配器</span><span data-en>No adapter found</span></span>
+    <span style="flex:1"></span>
+    <button class="btn"><span data-zh>重新扫描</span><span data-en>Rescan</span></button>
+  </div>
+  <div class="note" style="margin-top:10px">
+    <span data-zh>请将 LM-EA9 用 USB 连接电脑（不接相机）。Linux 用户：安装 udev 规则（ea9up/99-ea9up.rules）后重新插拔。</span>
+    <span data-en-block>Connect the LM-EA9 by USB (no camera attached). Linux: install the udev rule (ea9up/99-ea9up.rules) and replug.</span>
+  </div>
+</section>
+</div>
+
+<!-- Screen 3: multiple devices -->
+<div>
+<h3>③ 多设备 / Multiple devices</h3>
+<section class="card">
+  <h2><span data-zh>设备</span><span data-en>Device</span></h2>
+  <div class="row">
+    <span class="chip warn">● <span data-zh>发现 2 台适配器</span><span data-en>2 adapters found</span></span>
+  </div>
+  <div class="note" style="margin-top:10px">
+    <span data-zh>一次只连接一台适配器：请拔掉多余的设备后重新扫描。当前无法选择目标。</span>
+    <span data-en-block>Connect exactly one adapter: unplug the others and rescan. No target selection by design.</span>
+  </div>
+</section>
+</div>
+
+<!-- Screen 4: flashing -->
+<div>
+<h3>④ 刷机中（全窗口锁定）/ Flashing (window locked)</h3>
+<section class="card">
+  <h2><span data-zh>固件刷写</span><span data-en>Flash firmware</span></h2>
+  <div class="row">
+    <div class="progress"><div></div></div>
+    <span>64%</span>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <span class="statebar"><span data-zh>正在写入 98,304 字节… 完成后将提示重新插拔。</span><span data-en>Writing 98,304 bytes… you will be asked to replug when done.</span></span>
+    <span style="flex:1"></span>
+    <button class="btn primary" disabled><span data-zh>刷写固件</span><span data-en>Flash firmware</span></button>
+    <button class="btn" disabled><span data-zh>选择镜像…</span><span data-en>Browse…</span></button>
+  </div>
+  <div class="note" style="margin-top:10px">
+    <span data-zh>⚠ 刷写已开始：关闭、取消、换镜像、拔插设备均已锁定。原始固件与参数已保存为恢复包（/tmp/ea9up-recovery/recovery.bin）。</span>
+    <span data-en-block>⚠ Flash in progress: close/cancel/image-switch/device-change are locked. The original firmware + parameters are saved as a recovery bundle (/tmp/ea9up-recovery/recovery.bin).</span>
+  </div>
+</section>
+</div>
+
+<!-- Screen 5: locked verify -->
+<div>
+<h3>⑤ 完成 → 重新插拔 → 校验 / Done → replug → verify</h3>
+<section class="card">
+  <div class="row">
+    <div class="spinner"></div>
+    <div>
+      <div><b><span data-zh>刷写完成</span><span data-en>Flash complete</span></b></div>
+      <div class="statebar"><span data-zh>请拔下适配器并重新插上。检测到设备后将自动校验（最长等 2 分钟）。</span><span data-en>Unplug and replug the adapter. Verification starts automatically once it re-enumerates (up to 2 min).</span></div>
+    </div>
+  </div>
+</section>
+<section class="card">
+  <div class="row">
+    <span class="chip ok">✓ <span data-zh>校验通过：固件逐字节一致，参数已生效</span><span data-en>Verified: firmware byte-identical, parameters live</span></span>
+  </div>
+</section>
+</div>
+
+<!-- Screen 6: failure -->
+<div>
+<h3>⑥ 失败与恢复 / Failure &amp; recovery</h3>
+<section class="card">
+  <h2><span data-zh>刷写失败</span><span data-en>Flash failed</span></h2>
+  <div class="row">
+    <span class="chip warn">✗ <span data-zh>校验失败 @ 0x00016480</span><span data-en>Verification failed @ 0x00016480</span></span>
+  </div>
+  <div class="note" style="margin-top:10px">
+    <b><span data-zh>恢复方法：</span><span data-en>Recovery:</span></b><br>
+    <span data-zh>1. 保持适配器连接；2. 重新运行刷写并选择恢复包 /tmp/ea9up-recovery/recovery.bin（或原镜像，参数会一并恢复）；3. 完成后重新插拔并校验。若校准日志丢失，需在相机上重做出瞳距扫描。</span>
+    <span data-en-block>1. Keep the adapter connected; 2. flash the recovery bundle /tmp/ea9up-recovery/recovery.bin (or the original image — parameters are restored with it); 3. replug and verify. If the calibration journal was lost, redo the exit-pupil sweep on the camera.</span>
+  </div>
+</section>
+</div>
+
+</div>
+</main>
+
+<div class="overlay">
+  <section class="card">
+    <h2 style="text-align:center"><span data-zh>这是原型，不是最终成品</span><span data-en>This is a mockup, not the product</span></h2>
+    <p class="statebar" style="text-align:center">
+      <span data-zh>布局、措辞、缺漏——请逐一评述；批准后 GUI 按此实现。</span>
+      <span data-en-block>Comment on layout, wording, gaps — the GUI implements this once you approve.</span>
+    </p>
+    <div style="text-align:center"><button class="btn primary" onclick="alert('原型阶段：请在对话里回复意见即可')"><span data-zh>我知道了</span><span data-en>Got it</span></button></div>
+  </section>
+</div>
+
+<script>
+function setLang(l) {
+  document.body.classList.toggle('en', l === 'en');
+  document.querySelectorAll('.langbtn').forEach((b, i) =>
+    b.classList.toggle('active', (i === 0) === (l === 'zh')));
+}
+</script>
+</body>
+</html>
