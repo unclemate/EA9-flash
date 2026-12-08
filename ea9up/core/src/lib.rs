@@ -13,3 +13,6 @@ mod tests {
         assert_eq!(super::consts::APP_MAX, 0x17000);
     }
 }
+pub mod bootproto;
+pub mod transport;
+pub mod transport_hid;
