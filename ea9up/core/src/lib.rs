@@ -16,3 +16,5 @@ mod tests {
 pub mod bootproto;
 pub mod transport;
 pub mod transport_hid;
+pub mod cfg;
+pub mod lens_table;

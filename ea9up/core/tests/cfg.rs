@@ -1,0 +1,112 @@
+use ea9up_core::cfg;
+use ea9up_core::error::Error;
+use ea9up_core::lens_table::FOCALS;
+
+fn blank_row() -> [u8; 256] {
+    [0xFF; 256]
+}
+
+fn word(v: u32) -> [u8; 4] {
+    v.to_le_bytes()
+}
+
+fn put_word(row: &mut [u8; 256], idx: usize, v: u32) {
+    row[idx * 4..idx * 4 + 4].copy_from_slice(&word(v));
+}
+
+#[test]
+fn a_blank_row_decodes_to_none() {
+    assert_eq!(cfg::decode_row(&blank_row()), None);
+}
+
+#[test]
+fn encode_row_u32_round_trips() {
+    let row = cfg::encode_row_u32(cfg::T_LENS, 11);
+    let (t, v) = cfg::decode_row(&row).unwrap();
+    assert_eq!(t, cfg::T_LENS);
+    assert_eq!(v, cfg::CfgValue::U32(11));
+}
+
+#[test]
+fn a_pair_with_mismatched_copies_decodes_to_none() {
+    let mut row = blank_row();
+    put_word(&mut row, 0, cfg::T_HW);
+    put_word(&mut row, 1, 1);
+    put_word(&mut row, 2, 1);
+    put_word(&mut row, 3, 2);
+    put_word(&mut row, 4, 2);
+    // corrupt the first copy
+    put_word(&mut row, 1, 3);
+    assert_eq!(cfg::decode_row(&row), None);
+}
+
+#[test]
+fn encode_row_pair_round_trips() {
+    let row = cfg::encode_row_pair(cfg::T_HW, 1, 2);
+    let (t, v) = cfg::decode_row(&row).unwrap();
+    assert_eq!(t, cfg::T_HW);
+    assert_eq!(v, cfg::CfgValue::Pair(1, 2));
+}
+
+#[test]
+fn calr_row_decodes_as_a_journal_and_last_entry_wins() {
+    let row = cfg::encode_calr(&[(50, 650), (50, 700), (35, 999)]).unwrap();
+    let (t, v) = cfg::decode_row(&row).unwrap();
+    assert_eq!(t, cfg::T_CALRES);
+    let cfg::CfgValue::Journal(j) = v else {
+        panic!("expected Journal, got {v:?}");
+    };
+    assert_eq!(cfg::journal_get(&j, 50), Some(700));
+    assert_eq!(cfg::journal_get(&j, 35), Some(999));
+    assert_eq!(cfg::journal_get(&j, 90), None);
+}
+
+#[test]
+fn encode_calr_rejects_out_of_range_values_and_focals() {
+    assert!(matches!(
+        cfg::encode_calr(&[(50, 199)]),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        cfg::encode_calr(&[(51, 650)]),
+        Err(Error::Refused(_))
+    ));
+    let too_many = vec![(50u16, 650u16); 33];
+    assert!(matches!(
+        cfg::encode_calr(&too_many),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
+fn every_focal_is_accepted_by_encode_calr() {
+    for f in FOCALS {
+        assert!(cfg::encode_calr(&[(f, 650)]).is_ok());
+    }
+}
+
+#[test]
+fn carry_verbatim_preserves_unknown_rows_byte_for_byte() {
+    let mut region = [0xFF; 4096];
+    // slot 0: an unknown type -- must survive untouched
+    let mut unknown = blank_row();
+    put_word(&mut unknown, 0, cfg::fourcc(b'X', b'Y', b'Z', b'W'));
+    put_word(&mut unknown, 1, 0x1234);
+    region[..256].copy_from_slice(&unknown);
+    // slot 1: replaced
+    let new_lens = cfg::encode_row_u32(cfg::T_LENS, 5);
+    let out = cfg::carry_verbatim(&region, &[(1, new_lens)]);
+    assert_eq!(&out[..256], &unknown);
+    let slot1: &[u8; 256] = out[256..512].try_into().unwrap();
+    assert_eq!(cfg::decode_row(slot1).unwrap().0, cfg::T_LENS);
+}
+
+#[test]
+fn decode_region_lists_non_blank_slots() {
+    let mut region = [0xFF; 4096];
+    region[256..512].copy_from_slice(&cfg::encode_row_u32(cfg::T_LENS, 11));
+    let rows = cfg::decode_region(&region);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].2, 1);
+    assert_eq!(rows[0].0, cfg::T_LENS);
+}
