@@ -80,10 +80,14 @@ fn card<R>(ui: &mut egui::Ui, dark: bool, body: impl FnOnce(&mut egui::Ui) -> R)
     };
     egui::Frame::none()
         .fill(fill)
-        .stroke(egui::Stroke::new(1.0_f32,stroke))
+        .stroke(egui::Stroke::new(1.0_f32, stroke))
         .rounding(8.0)
-        .inner_margin(12.0)
-        .show(ui, body)
+        .inner_margin(egui::Margin::symmetric(16.0, 12.0))
+        .show(ui, |ui| {
+            // every section spans the full width so the cards line up
+            ui.set_min_width(ui.available_width());
+            body(ui)
+        })
         .inner
 }
 
@@ -94,14 +98,19 @@ fn visuals(dark: bool) -> egui::Visuals {
     v.window_fill = bg;
     v.extreme_bg_color = if dark { DARK_CARD } else { egui::Color32::WHITE };
     v.faint_bg_color = if dark { DARK_CARD } else { LIGHT_STROKE };
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32,if dark { DARK_STROKE } else { LIGHT_STROKE });
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, if dark { DARK_STROKE } else { LIGHT_STROKE });
     v.selection.bg_fill = ACCENT;
-    v.selection.stroke = egui::Stroke::new(1.0_f32,egui::Color32::WHITE);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
     v.override_text_color = Some(text);
     if dark {
         v.widgets.inactive.bg_fill = DARK_CARD;
         v.widgets.inactive.weak_bg_fill = DARK_CARD;
-        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32,DARK_STROKE);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, DARK_STROKE);
+        v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(38, 43, 51);
+        v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(44, 50, 59);
+    } else {
+        v.widgets.hovered.weak_bg_fill = LIGHT_BG;
+        v.widgets.active.weak_bg_fill = LIGHT_STROKE;
     }
     v
 }
@@ -128,6 +137,10 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // dark-first (mockup A); visuals(false) is the matching light theme
         cc.egui_ctx.set_visuals(visuals(true));
+        cc.egui_ctx.style_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(8.0_f32, 8.0_f32);
+            s.spacing.button_padding = egui::vec2(12.0_f32, 5.0_f32);
+        });
         rust_i18n::set_locale("zh");
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
@@ -416,8 +429,9 @@ impl eframe::App for App {
         }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading(t!("app_title"));
+                ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button(if self.dark { t!("light_mode") } else { t!("dark_mode") })
@@ -487,11 +501,10 @@ impl App {
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
             ui.horizontal(|ui| {
-                let label = self
-                    .image_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(.bin)".into());
+                let label = match self.image_path.as_ref() {
+                    Some(p) => egui::RichText::new(p.display().to_string()),
+                    None => egui::RichText::new("(.bin)").weak(),
+                };
                 ui.label(label);
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
@@ -546,14 +559,13 @@ impl App {
             // header and body are the same table, not two grids
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
-                .striped(true)
                 .vscroll(true)
-                .max_scroll_height(300.0)
+                .max_scroll_height(210.0_f32)
                 .column(egui_extras::Column::auto())
                 .column(egui_extras::Column::auto().clip(true))
                 .column(egui_extras::Column::auto().clip(true))
                 .column(egui_extras::Column::auto())
-                .header(20.0, |mut h| {
+                .header(22.0_f32, |mut h| {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
                     h.col(|ui| { ui.strong(t!("col_focal")); });
                     h.col(|ui| { ui.strong(t!("col_name")); });
@@ -561,8 +573,10 @@ impl App {
                 })
                 .body(|mut body| {
                     for (i, row) in self.rows.iter_mut().enumerate() {
-                        body.row(24.0, |mut r| {
-                            r.col(|ui| { ui.add_enabled(false, egui::Label::new(STOPS[i])); });
+                        body.row(26.0_f32, |mut r| {
+                            r.col(|ui| {
+                                ui.add_enabled(false, egui::Label::new(egui::RichText::new(STOPS[i]).weak()));
+                            });
                             r.col(|ui| {
                                 ui.add_enabled(
                                     !locked,
