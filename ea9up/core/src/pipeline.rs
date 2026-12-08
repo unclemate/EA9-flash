@@ -14,7 +14,7 @@
 
 use crate::bootproto::BootProto;
 use crate::cfg::{self, CfgValue};
-use crate::consts::{APP_BASE, CFG_BASE, CFG_LEN, PAGE};
+use crate::consts::{APP_BASE, CFG_BASE, CFG_LEN};
 use crate::error::{Error, Result};
 use crate::pseudo::compose;
 use crate::transport::Transport;

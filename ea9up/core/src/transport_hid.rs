@@ -7,7 +7,6 @@ use hidapi::HidDevice;
 
 pub struct HidTransport {
     dev: HidDevice,
-    timeout_ms: u32,
 }
 
 /// Open the (exactly one) adapter by VID/PID.  Errors name the remedy.
@@ -27,7 +26,7 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
         _ => return Err(Error::MultipleDevices(found)),
     }
     let dev = api.open(vid, pid).map_err(hid_err)?;
-    Ok(HidTransport { dev, timeout_ms: 5000 })
+    Ok(HidTransport { dev })
 }
 
 fn hid_err(e: hidapi::HidError) -> Error {

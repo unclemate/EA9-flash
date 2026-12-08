@@ -61,18 +61,6 @@ where
     Ok((part(p[0])?, part(p[1])?, part(p[2])?))
 }
 
-fn parse_version_str(s: &str) -> Result<(u8, u8, u8)> {
-    let p: Vec<&str> = s.split('.').collect();
-    if p.len() != 3 {
-        return Err(Error::BadImage(format!("manifest version {s:?} is not N.N.N")));
-    }
-    Ok((
-        p[0].parse().map_err(bad_ver)?,
-        p[1].parse().map_err(bad_ver)?,
-        p[2].parse().map_err(bad_ver)?,
-    ))
-}
-
 impl Manifest {
     pub fn load(path: &Path) -> Result<Manifest> {
         let raw = std::fs::read_to_string(path)?;
@@ -94,10 +82,6 @@ impl Manifest {
     pub fn matches_installed(&self, installed: (u8, u8, u8)) -> bool {
         self.version == installed
     }
-}
-
-fn bad_ver(_: std::num::ParseIntError) -> Error {
-    Error::BadImage("manifest version component is not a number".into())
 }
 
 /// The START triplet is the only channel that tells the device which

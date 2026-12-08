@@ -61,6 +61,7 @@ name = "ea9up-cli"
 version = "0.1.0"
 dependencies = [
  "ea9up-core",
+ "sha2",
 ]
 
 [[package]]

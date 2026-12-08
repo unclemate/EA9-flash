@@ -1,3 +1,348 @@
+//! Thin CLI front over ea9up-core: the same calls the GUI makes, with
+//! English text only (the GUI owns i18n).  Every error prints the failed
+//! step and the recovery; exit code 1 on any error.
+
+use ea9up_core::bootproto::BootProto;
+use ea9up_core::cfg::CfgValue;
+use ea9up_core::consts::{APP_BASE, APP_MAX, VID, PID};
+use ea9up_core::error::{Error, Result};
+use ea9up_core::pipeline::{self, CfgChange};
+use ea9up_core::pseudo::{start_version, Manifest};
+use ea9up_core::sidecar::{self, Sidecar};
+use ea9up_core::transport_hid;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::exit;
+use std::time::Duration;
+
 fn main() {
-    println!("ea9up-cli: not implemented yet");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => {}
+        Err(e) => {
+            eprintln!("error: {e}");
+            exit(1);
+        }
+    }
 }
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: ea9up-cli <command>\n\
+         \x20 check                          show the device's firmware version\n\
+         \x20 flash <image> [--manifest M]   flash firmware (names from the sidecar are re-applied)\n\
+         \x20 read-params                    show the device's parameters\n\
+         \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
+         \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <focal>:<value>\n\
+         \x20 names <image> [--set <idx>=<name>]...  edit the sidecar's lens names"
+    );
+    exit(2);
+}
+
+fn run(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("check") => cmd_check(),
+        Some("flash") => cmd_flash(&args[1..]),
+        Some("read-params") => cmd_read_params(),
+        Some("write-params") => cmd_write_params(&args[1..]),
+        Some("names") => cmd_names(&args[1..]),
+        Some("verify") => cmd_verify(&args[1..]),
+        _ => usage(),
+    }
+}
+
+fn open_device() -> Result<BootProto<transport_hid::HidTransport>> {
+    Ok(BootProto::new(transport_hid::open(VID, PID)?))
+}
+
+fn image_hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn read_image(path: &str) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() >= APP_MAX {
+        return Err(Error::BadImage(format!(
+            "{} is {} bytes; the app image must stay below 0x{:X}",
+            path,
+            bytes.len(),
+            APP_MAX
+        )));
+    }
+    Ok(bytes)
+}
+
+fn cmd_check() -> Result<()> {
+    let mut p = open_device()?;
+    let (a, b, c) = p.check()?;
+    println!("device reports firmware {a}.{b}.{c}");
+    Ok(())
+}
+
+fn cmd_flash(args: &[String]) -> Result<()> {
+    let image_path = args.first().ok_or_else(|| {
+        Error::Refused("flash needs an image path".into())
+    })?;
+    let manifest_path = flag_value(args, "--manifest").map(PathBuf::from);
+    let bytes = read_image(image_path)?;
+    let hash = image_hash(&bytes);
+
+    // Names from the sidecar are re-applied to whatever image is loaded.
+    let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
+    let mut patched = bytes.clone();
+    if let Some(sc) = Sidecar::load(&sidecar_path)? {
+        let off = ea9up_core::lens_table::locate(&patched)?;
+        if sc.can_apply(&hash, &patched) {
+            let n = sc.apply(&mut patched, off)?;
+            println!("re-applied {n} lens names from {}", sidecar_path.display());
+        } else {
+            println!(
+                "sidecar {} does not match this image (hash/schema drift) -- not applied",
+                sidecar_path.display()
+            );
+        }
+    }
+
+    let mut p = open_device()?;
+    let installed = p.check()?;
+    let manifest = match &manifest_path {
+        Some(m) => {
+            let mf = Manifest::load(m)?;
+            mf.verify_hash(Path::new(image_path))?;
+            Some(mf)
+        }
+        None => None,
+    };
+    let image_matches_installed = patched == installed_versions_app(&mut p, patched.len())?;
+    let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
+    println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
+    p.start(version)?;
+    p.stream(&patched)?;
+    println!("done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
+    Ok(())
+}
+
+fn installed_versions_app(p: &mut BootProto<transport_hid::HidTransport>, len: usize) -> Result<Vec<u8>> {
+    p.dump(APP_BASE, len)
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn cmd_read_params() -> Result<()> {
+    let mut p = open_device()?;
+    let st = pipeline::read_device(&mut p)?;
+    println!("firmware {}.{}.{}", st.version.0, st.version.1, st.version.2);
+    for (t, v, slot) in ea9up_core::cfg::decode_region(&st.cfg) {
+        if t == ea9up_core::cfg::T_LENS {
+            if let CfgValue::U32(idx) = v {
+                let names = ea9up_core::lens_table::locate(&st.app)
+                    .and_then(|off| ea9up_core::lens_table::names(&st.app, off))
+                    .ok();
+                let name = names.as_ref().and_then(|n| n.get(idx as usize));
+                println!(
+                    "lens preset {idx}{} (slot {slot})",
+                    name.map(|n| format!(" ({n})")).unwrap_or_default()
+                );
+            }
+        } else if t == ea9up_core::cfg::T_HW {
+            if let CfgValue::U32(hw) = v {
+                println!("hardware version {hw} (slot {slot})");
+            }
+        } else if t == ea9up_core::cfg::T_CAL {
+            println!("calibration sweep state {v:?} (slot {slot})");
+        } else if t == ea9up_core::cfg::T_CALRES {
+            if let CfgValue::Journal(j) = v {
+                println!("exit-pupil journal (slot {slot}):");
+                for focal in ea9up_core::lens_table::FOCALS {
+                    if let Some(v) = ea9up_core::cfg::journal_get(&j, focal) {
+                        println!("  {focal:>4} mm -> {v}");
+                    }
+                }
+            }
+        } else {
+            println!("cfg 0x{t:08X} = {v:?} (slot {slot})");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_write_params(args: &[String]) -> Result<()> {
+    let image_path = args
+        .first()
+        .ok_or_else(|| Error::Refused("write-params needs an image path".into()))?;
+    let changes = parse_changes(&args[1..])?;
+    if changes.is_empty() {
+        return Err(Error::Refused(
+            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil)"
+                .into(),
+        ));
+    }
+    let app = read_image(image_path)?;
+    let bundle_dir = bundle_dir()?;
+
+    // Pass 1: read, merge, save the bundle, flash.
+    let mut p = open_device()?;
+    let st = pipeline::read_device(&mut p)?;
+    let new_cfg = pipeline::apply_changes(&st, &changes)?;
+    let expected = expected_records(&changes, &st)?;
+    pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
+    drop(p);
+    println!("flashed -- unplug and replug the adapter; waiting (up to 2 min)...");
+
+    // Pass 2: after replug, verify against the decoded records.
+    let mut p2 = wait_for_device(120)?;
+    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, true)?;
+    println!("verified -- parameters written and flash checked");
+    Ok(())
+}
+
+fn padded_app(app: &[u8]) -> Vec<u8> {
+    let mut v = app.to_vec();
+    v.resize((ea9up_core::consts::CFG_BASE - APP_BASE) as usize, 0);
+    v
+}
+
+fn expected_records(
+    changes: &[CfgChange],
+    st: &pipeline::DeviceState,
+) -> Result<Vec<(u32, CfgValue)>> {
+    let new_cfg = pipeline::apply_changes(st, changes)?;
+    Ok(ea9up_core::cfg::decode_region(&new_cfg)
+        .into_iter()
+        .map(|(t, v, _)| (t, v))
+        .collect())
+}
+
+fn wait_for_device(
+    seconds: u64,
+) -> Result<BootProto<transport_hid::HidTransport>> {
+    for _ in 0..seconds {
+        match open_device() {
+            Ok(p) => {
+                std::thread::sleep(Duration::from_millis(800));
+                return Ok(p);
+            }
+            Err(Error::NoDevice) => std::thread::sleep(Duration::from_secs(1)),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::Timeout)
+}
+
+fn bundle_dir() -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join("ea9up-recovery");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lens" => {
+                let idx: u8 = value(args, &mut i, "--lens")?
+                    .parse()
+                    .map_err(|_| Error::Refused("--lens needs 0..26".into()))?;
+                out.push(CfgChange::SetLens(idx));
+            }
+            "--hw" => {
+                let hw: u32 = value(args, &mut i, "--hw")?
+                    .parse()
+                    .map_err(|_| Error::Refused("--hw needs 1 or 2".into()))?;
+                out.push(CfgChange::SetHw(hw));
+            }
+            "--reset-cal" => out.push(CfgChange::ResetCal),
+            "--exit-pupil" => {
+                let v = value(args, &mut i, "--exit-pupil")?;
+                let (f, val) = v.split_once(':').ok_or_else(|| {
+                    Error::Refused("--exit-pupil needs <focal>:<value>, e.g. 35:650".into())
+                })?;
+                out.push(CfgChange::SetExitPupil {
+                    focal: f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
+                    value: val
+                        .parse()
+                        .map_err(|_| Error::Refused(format!("bad value {val:?}")))?,
+                });
+            }
+            other => return Err(Error::Refused(format!("unknown change {other:?}"))),
+        }
+    }
+    Ok(out)
+}
+
+fn value(args: &[String], i: &mut usize, flag: &str) -> Result<String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| Error::Refused(format!("{flag} needs a value")))
+}
+
+fn cmd_verify(args: &[String]) -> Result<()> {
+    let image_path = args
+        .first()
+        .ok_or_else(|| Error::Refused("verify needs an image path".into()))?;
+    let app = read_image(image_path)?;
+    let mut p = open_device()?;
+    let st = pipeline::read_device(&mut p)?;
+    let expected: Vec<(u32, CfgValue)> = ea9up_core::cfg::decode_region(&st.cfg)
+        .into_iter()
+        .map(|(t, v, _)| (t, v))
+        .collect();
+    pipeline::verify_write(&mut p, &padded_app(&app), &expected, true)?;
+    println!("flash matches the image and the cfg decodes cleanly");
+    Ok(())
+}
+
+fn cmd_names(args: &[String]) -> Result<()> {
+    let image_path = args
+        .first()
+        .ok_or_else(|| Error::Refused("names needs an image path".into()))?;
+    let bytes = read_image(image_path)?;
+    let off = ea9up_core::lens_table::locate(&bytes)?;
+    let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
+    let mut sc = Sidecar::load(&sidecar_path)?.unwrap_or_else(|| Sidecar {
+        image_sha256: String::new(),
+        schema: sidecar::SCHEMA,
+        entries: ea9up_core::lens_table::FOCALS
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| sidecar::SidecarEntry {
+                select_av: ea9up_core::lens_table::select_av(f),
+                focal_mm: f,
+                name: format!("preset {i}"),
+            })
+            .collect(),
+    });
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--set" {
+            i += 1;
+            let kv = args.get(i).ok_or_else(|| Error::Refused("--set needs idx=name".into()))?;
+            let (idx, name) = kv.split_once('=').ok_or_else(|| {
+                Error::Refused("--set needs <idx>=<name>, ASCII, under 64 bytes".into())
+            })?;
+            let idx: usize = idx
+                .parse()
+                .map_err(|_| Error::Refused(format!("bad preset index {idx:?}")))?;
+            if idx >= sc.entries.len() {
+                return Err(Error::Refused(format!("preset index {idx} out of range")));
+            }
+            sc.entries[idx].name = name.to_string();
+        }
+        i += 1;
+    }
+    sc.image_sha256 = image_hash(&bytes);
+    sc.save(&sidecar_path)?;
+    let names = ea9up_core::lens_table::names(&bytes, off)?;
+    println!("sidecar {} now:", sidecar_path.display());
+    for (i, e) in sc.entries.iter().enumerate() {
+        println!("  {:2}: {:<24} (was {:?})", i, e.name, names.get(i));
+    }
+    Ok(())
+}
+
