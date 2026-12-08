@@ -1,0 +1,11 @@
+[package]
+name = "ea9up-gui"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ea9up-gui"
+path = "src/main.rs"
+
+[dependencies]
+ea9up-core = { path = "../core" }
