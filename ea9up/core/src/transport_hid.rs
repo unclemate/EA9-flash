@@ -25,7 +25,12 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
         1 => {}
         _ => return Err(Error::MultipleDevices(found)),
     }
-    let dev = api.open(vid, pid).map_err(hid_err)?;
+    let dev = api.open(vid, pid).map_err(|e| match &e {
+        hidapi::HidError::HidApiError { .. } if e.to_string().to_lowercase().contains("permission") => {
+            Error::Permission
+        }
+        _ => hid_err(e),
+    })?;
     Ok(HidTransport { dev })
 }
 

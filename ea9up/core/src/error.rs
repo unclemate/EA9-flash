@@ -4,6 +4,8 @@
 pub enum Error {
     #[error("no adapter found (0483:575A) -- plug it in, or install the udev rule and replug on Linux")]
     NoDevice,
+    #[error("the adapter is there but this user may not open it -- install the udev rule (ea9up/99-ea9up.rules) and replug, or run under sudo")]
+    Permission,
     #[error("multiple adapters found: {0:?} -- unplug all but one")]
     MultipleDevices(Vec<String>),
     #[error("device stopped answering (timeout)")]
