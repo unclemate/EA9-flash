@@ -50,15 +50,47 @@ fn encode_row_pair_round_trips() {
 
 #[test]
 fn calr_row_decodes_as_a_journal_and_last_entry_wins() {
-    let row = cfg::encode_calr(&[(50, 650), (50, 700), (35, 999)]).unwrap();
-    let (t, v) = cfg::decode_row(&row).unwrap();
-    assert_eq!(t, cfg::T_CALRES);
+    // firmware format (cfg.c cfg_cal_put): no type word, each entry is
+    // two separate u32 words [focal, value] from word 0
+    let mut row = [0xFF; 256];
+    for (i, &(focal, value)) in [(50u16, 650u16), (50, 700), (35, 999)]
+        .iter()
+        .enumerate()
+    {
+        let w = (i as usize * 2) * 4;
+        row[w..w + 4].copy_from_slice(&(focal as u32).to_le_bytes());
+        row[w + 4..w + 8].copy_from_slice(&(value as u32).to_le_bytes());
+    }
+    let v = cfg::decode_journal_row(&row);
     let cfg::CfgValue::Journal(j) = v else {
         panic!("expected Journal, got {v:?}");
     };
     assert_eq!(cfg::journal_get(&j, 50), Some(700));
     assert_eq!(cfg::journal_get(&j, 35), Some(999));
     assert_eq!(cfg::journal_get(&j, 90), None);
+}
+
+#[test]
+fn encode_calr_matches_the_firmware_word_layout() {
+    let row = cfg::encode_calr(&[(50, 650), (35, 999)]).unwrap();
+    let w = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
+    assert_eq!(w(0), 50); // word 0 is the first focal -- NOT a type word
+    assert_eq!(w(1), 650);
+    assert_eq!(w(2), 35);
+    assert_eq!(w(3), 999);
+    assert_eq!(w(4), u32::MAX);
+}
+
+#[test]
+fn a_torn_cal_entry_reads_as_absent() {
+    // a write cut after the focal word must read as no entry (cfg.c)
+    let mut row = cfg::encode_calr(&[(50, 650)]).unwrap();
+    let v_off = 1 * 4; // second word of the first entry
+    row[v_off..v_off + 4].copy_from_slice(&[0xFF; 4]);
+    let cfg::CfgValue::Journal(j) = cfg::decode_journal_row(&row) else {
+        panic!("expected Journal");
+    };
+    assert_eq!(cfg::journal_get(&j, 50), None);
 }
 
 #[test]

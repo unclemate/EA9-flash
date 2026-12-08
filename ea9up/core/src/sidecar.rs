@@ -48,6 +48,11 @@ impl Sidecar {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(raw.as_bytes())?;
         f.sync_all()?;
+        drop(f);
+        // Windows rename cannot replace an existing file -- remove first.
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

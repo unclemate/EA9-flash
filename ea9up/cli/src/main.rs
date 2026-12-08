@@ -5,6 +5,8 @@
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
 use ea9up_core::consts::{APP_BASE, APP_MAX, VID, PID};
+
+const APP_BYTES: usize = (ea9up_core::consts::CFG_BASE - APP_BASE) as usize;
 use ea9up_core::error::{Error, Result};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::pseudo::{start_version, Manifest};
@@ -61,12 +63,16 @@ fn image_hash(bytes: &[u8]) -> String {
 
 fn read_image(path: &str) -> Result<Vec<u8>> {
     let bytes = std::fs::read(path)?;
-    if bytes.len() >= APP_MAX {
+    // an exact full pseudo-image (a recovery bundle) is flashable as-is
+    let is_pseudo = bytes.len() == APP_MAX + 4096;
+    if bytes.len() >= APP_MAX && !is_pseudo {
         return Err(Error::BadImage(format!(
-            "{} is {} bytes; the app image must stay below 0x{:X}",
+            "{} is {} bytes; the app image must stay below 0x{:X} (or be an \
+             exact {}-byte recovery bundle)",
             path,
             bytes.len(),
-            APP_MAX
+            APP_MAX,
+            APP_MAX + 4096
         )));
     }
     Ok(bytes)
@@ -87,19 +93,33 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     let bytes = read_image(image_path)?;
     let hash = image_hash(&bytes);
 
-    // Names from the sidecar are re-applied to whatever image is loaded.
-    let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
+    // An exact pseudo-image (recovery bundle) flashes as-is -- it already
+    // contains the cfg region the device must get back.
+    let is_pseudo = bytes.len() == APP_MAX + 4096;
     let mut patched = bytes.clone();
-    if let Some(sc) = Sidecar::load(&sidecar_path)? {
-        let off = ea9up_core::lens_table::locate(&patched)?;
-        if sc.can_apply(&hash, &patched) {
-            let n = sc.apply(&mut patched, off)?;
-            println!("re-applied {n} lens names from {}", sidecar_path.display());
-        } else {
-            println!(
-                "sidecar {} does not match this image (hash/schema drift) -- not applied",
-                sidecar_path.display()
-            );
+    if is_pseudo {
+        println!(
+            "flashing a full pseudo-image (recovery bundle) -- cfg region restored with it"
+        );
+    } else {
+        // plain and pseudo images alike must look like EA9 firmware before
+        // a single byte leaves: vector table, size, lens table exactly once
+        ea9up_core::pseudo::validate_app(&patched)?;
+        // Names from the sidecar are re-applied to whatever image is loaded.
+        let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
+        if let Some(sc) = Sidecar::load(&sidecar_path)? {
+            let off = ea9up_core::lens_table::locate(&patched)?;
+            if sc.can_apply(&hash, &patched) {
+                let n = sc.apply(&mut patched, off)?;
+                println!("re-applied {n} lens names from {}", sidecar_path.display());
+            } else {
+                // silent drift would flash names the user believes are in
+                return Err(Error::Refused(format!(
+                    "sidecar {} does not match this image (hash/schema drift) \
+                     -- rebuild it with `names` before flashing",
+                    sidecar_path.display()
+                )));
+            }
         }
     }
 
@@ -113,17 +133,15 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         }
         None => None,
     };
-    let image_matches_installed = patched == installed_versions_app(&mut p, patched.len())?;
+    let installed_app = p.dump(APP_BASE, APP_BYTES)?;
+    let image_matches_installed = installed_app.starts_with(&patched)
+        && installed_app[patched.len()..].iter().all(|&b| b == 0x00 || b == 0xFF);
     let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
     println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
     p.start(version)?;
     p.stream(&patched)?;
     println!("done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
     Ok(())
-}
-
-fn installed_versions_app(p: &mut BootProto<transport_hid::HidTransport>, len: usize) -> Result<Vec<u8>> {
-    p.dump(APP_BASE, len)
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -201,8 +219,9 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
 }
 
 fn padded_app(app: &[u8]) -> Vec<u8> {
+    // compose() pads with 0xFF -- verification must expect the same
     let mut v = app.to_vec();
-    v.resize((ea9up_core::consts::CFG_BASE - APP_BASE) as usize, 0);
+    v.resize((ea9up_core::consts::CFG_BASE - APP_BASE) as usize, 0xFF);
     v
 }
 
@@ -220,13 +239,22 @@ fn expected_records(
 fn wait_for_device(
     seconds: u64,
 ) -> Result<BootProto<transport_hid::HidTransport>> {
-    for _ in 0..seconds {
+    // First REQUIRE the device to disappear: without observing the
+    // disconnect, the "replug" could still be the boot transient of the
+    // very same enumeration we flashed, whose reads are garbage.
+    let mut disconnected = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < deadline {
         match open_device() {
-            Ok(p) => {
+            Ok(_) if !disconnected => std::thread::sleep(Duration::from_secs(1)),
+            Ok(_) => {
                 std::thread::sleep(Duration::from_millis(800));
-                return Ok(p);
+                return open_device();
             }
-            Err(Error::NoDevice) => std::thread::sleep(Duration::from_secs(1)),
+            Err(Error::NoDevice) => {
+                disconnected = true;
+                std::thread::sleep(Duration::from_secs(1));
+            }
             Err(e) => return Err(e),
         }
     }

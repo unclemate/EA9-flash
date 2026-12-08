@@ -43,17 +43,6 @@ pub fn decode_row(row: &[u8; ROW_BYTES]) -> Option<(u32, CfgValue)> {
         return None;
     }
     let t = word(row, 0);
-    if t == T_CALRES {
-        let mut entries = Vec::new();
-        for i in 1..ROW_WORDS {
-            let w = word(row, i);
-            if w == u32::MAX {
-                break;
-            }
-            entries.push(((w & 0xFFFF) as u16, (w >> 16) as u16));
-        }
-        return Some((t, CfgValue::Journal(entries)));
-    }
     // Distinguish the single-value form [t,v,v] from the two-value form
     // [t,v1,v1,v2,v2] by word 3: blank there means single.  (Words 1 and 2
     // are both v1 copies, so equality between them can never discriminate.)
@@ -72,11 +61,47 @@ pub fn decode_row(row: &[u8; ROW_BYTES]) -> Option<(u32, CfgValue)> {
     None
 }
 
+/// The CALR journal row has NO type word (cfg.c cfg_cal_put): entries of
+/// two separate u32 words [focal, value] from word 0, latest wins.  A
+/// torn entry (focal written, value not) reads as absent, like on device.
+pub fn decode_journal_row(row: &[u8; ROW_BYTES]) -> CfgValue {
+    let mut entries = Vec::new();
+    let mut w = 0;
+    while w + 2 <= ROW_WORDS {
+        let focal = word(row, w);
+        let value = word(row, w + 1);
+        if focal == u32::MAX {
+            break;
+        }
+        if value != u32::MAX {
+            entries.push((focal as u16, value as u16));
+        }
+        w += 2;
+    }
+    CfgValue::Journal(entries)
+}
+
+/// The fixed slot assignment (src/cfg.h): rows 0 unused (an old HOME),
+/// 1 LENS, 2 HOME, 3 HW, 4 CAL (sweep in flight), 5 CALR (journal).
+pub const SLOT_LENS: usize = 1;
+pub const SLOT_HW: usize = 3;
+pub const SLOT_CAL: usize = 4;
+pub const SLOT_CALR: usize = 5;
+
 pub fn decode_region(region: &[u8; REGION_BYTES]) -> Vec<(u32, CfgValue, usize)> {
     let mut out = Vec::new();
     for slot in 0..16 {
         let mut row = [0xFF; ROW_BYTES];
         row.copy_from_slice(&region[slot * ROW_BYTES..(slot + 1) * ROW_BYTES]);
+        if is_blank(&row) {
+            continue;
+        }
+        // slot 5 is the journal: its word 0 is a focal, never a fourcc --
+        // decoding it through decode_row would invent a record.
+        if slot == SLOT_CALR {
+            out.push((T_CALRES, decode_journal_row(&row), slot));
+            continue;
+        }
         if let Some((t, v)) = decode_row(&row) {
             out.push((t, v, slot));
         }
@@ -100,13 +125,14 @@ pub fn encode_row_pair(t: u32, v1: u32, v2: u32) -> [u8; ROW_BYTES] {
     row_from_words(&[t, v1, v1, v2, v2])
 }
 
-/// The journal row: 32 append slots of {focal u16, value u16}, latest wins.
-/// Manual writes are bounded to the firmware's table and value range --
-/// the device firmware clamps exit-pupil sweeps to 200..=4095.
+/// The journal row, in the firmware's word layout (cfg_cal_put): 16 append
+/// slots of two u32 words {focal, value} from word 0, no type word, latest
+/// wins.  Manual writes are bounded to the firmware's table and value
+/// range -- the device clamps exit-pupil sweeps to 200..=4095.
 pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
-    if entries.len() > 32 {
+    if entries.len() > 16 {
         return Err(Error::Refused(format!(
-            "{} journal entries exceed the 32-entry row",
+            "{} journal entries exceed the 16-entry row",
             entries.len()
         )));
     }
@@ -124,9 +150,10 @@ pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
             )));
         }
     }
-    let mut words = vec![T_CALRES];
+    let mut words = Vec::with_capacity(entries.len() * 2);
     for &(focal, value) in entries {
-        words.push((focal as u32) | (value as u32) << 16);
+        words.push(focal as u32);
+        words.push(value as u32);
     }
     Ok(row_from_words(&words))
 }

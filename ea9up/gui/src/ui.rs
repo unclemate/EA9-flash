@@ -25,12 +25,12 @@ const STOPS: [&str; 27] = [
 
 pub enum Command {
     Rescan,
-    Flash { path: PathBuf },
+    Flash { path: PathBuf, manifest: Option<PathBuf> },
     WriteParams { path: PathBuf, changes: Vec<CfgChange> },
 }
 
 pub enum Msg {
-    Device { version: (u8, u8, u8) },
+    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -64,6 +64,10 @@ pub struct App {
     image_path: Option<PathBuf>,
     hw: u32,
     selected_preset: Option<usize>,
+    manifest_path: Option<PathBuf>,
+    device_lens: Option<u8>,
+    device_hw: Option<u32>,
+    device_journal: Option<Vec<(u16, u16)>>,
     lang_zh: bool,
 }
 
@@ -90,6 +94,10 @@ impl App {
             image_path: None,
             hw: 2,
             selected_preset: None,
+            manifest_path: None,
+            device_lens: None,
+            device_hw: None,
+            device_journal: None,
             lang_zh: rust_i18n::locale().starts_with("zh"),
         }
     }
@@ -101,8 +109,17 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Device { version } => {
+                Msg::Params { version, lens, hw, journal } => {
                     self.version = Some(version);
+                    self.device_lens = lens;
+                    self.device_hw = hw;
+                    self.device_journal = journal;
+                    if let Some(i) = lens {
+                        self.selected_preset.get_or_insert(i as usize);
+                    }
+                    if let Some(h) = hw {
+                        self.hw = h;
+                    }
                     self.phase = Phase::Idle;
                 }
                 Msg::NoDevice => {
@@ -150,16 +167,39 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     let _ = tx.send(Msg::MultipleDevices);
                 }
                 Err(e) => report(&tx, &e),
-                Ok(mut p) => match p.check() {
-                    Ok(v) => {
-                        let _ = tx.send(Msg::Device { version: v });
+                Ok(mut p) => match pipeline::read_device(&mut p) {
+                    Ok(st) => {
+                        let _ = tx.send(Msg::Params {
+                            version: st.version,
+                            lens: ea9up_core::cfg::decode_region(&st.cfg)
+                                .into_iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_LENS)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::U32(i) => Some(i as u8),
+                                    _ => None,
+                                }),
+                            hw: ea9up_core::cfg::decode_region(&st.cfg)
+                                .into_iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_HW)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::U32(i) => Some(i),
+                                    _ => None,
+                                }),
+                            journal: ea9up_core::cfg::decode_region(&st.cfg)
+                                .into_iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_CALRES)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::Journal(j) => Some(j),
+                                    _ => None,
+                                }),
+                        });
                     }
                     Err(e) => report(&tx, &e),
                 },
             },
-            Command::Flash { path } => {
+            Command::Flash { path, manifest } => {
                 let _ = tx.send(Msg::Busy);
-                if let Err(e) = do_flash(&path, &tx, &open) {
+                if let Err(e) = do_flash(&path, manifest.as_deref(), &tx, &open) {
                     report(&tx, &e);
                 }
             }
@@ -177,24 +217,47 @@ type OpenFn = dyn Fn() -> Result<BootProto<transport_hid::HidTransport>> + Send 
 
 fn do_flash(
     path: &std::path::Path,
+    manifest_path: Option<&std::path::Path>,
     tx: &Sender<Msg>,
     open: &OpenFn,
 ) -> Result<()> {
     let bytes = std::fs::read(path)?;
+    let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
     let hash = sha256(&bytes);
     let mut patched = bytes.clone();
-    let sidecar_path = path.with_file_name("ea9up.json");
-    if let Some(sc) = Sidecar::load(&sidecar_path)? {
-        let off = lens_table::locate(&patched)?;
-        if sc.can_apply(&hash, &patched) {
-            let n = sc.apply(&mut patched, off)?;
-            eprintln!("re-applied {n} lens names");
+    if !is_pseudo {
+        // structure before bytes: garbage must never reach the flash
+        ea9up_core::pseudo::validate_app(&patched)?;
+        let sidecar_path = path.with_file_name("ea9up.json");
+        if let Some(sc) = Sidecar::load(&sidecar_path)? {
+            let off = lens_table::locate(&patched)?;
+            if sc.can_apply(&hash, &patched) {
+                let n = sc.apply(&mut patched, off)?;
+                let _ = n;
+            } else {
+                return Err(Error::Refused(format!(
+                    "sidecar {} does not match this image (hash/schema drift) --                      save the names again to rebuild it before flashing",
+                    sidecar_path.display()
+                )));
+            }
         }
     }
     let mut p = open()?;
     let installed = p.check()?;
-    let matches = patched == p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
-    let version = ea9up_core::pseudo::start_version(None, installed, matches)?;
+    let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
+    let matches = installed_app.starts_with(&patched)
+        && installed_app[patched.len()..]
+            .iter()
+            .all(|&b| b == 0x00 || b == 0xFF);
+    let manifest = match manifest_path {
+        Some(mp) => {
+            let m = ea9up_core::pseudo::Manifest::load(mp)?;
+            m.verify_hash(path)?;
+            Some(m)
+        }
+        None => None,
+    };
+    let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, matches)?;
     let (ptx, prx) = mpsc::channel();
     p.set_progress(Some(Box::new(move |f| {
         let _ = ptx.send(f);
@@ -246,19 +309,30 @@ fn do_write(
 }
 
 fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> {
+    // require the device to vanish first: an open that succeeds right away
+    // may still be the boot transient whose reads are garbage
+    let mut disconnected = false;
     for _ in 0..240 {
-        if let Ok(p) = open() {
-            std::thread::sleep(Duration::from_millis(800));
-            return Ok(p);
+        match open() {
+            Ok(p) if disconnected => {
+                std::thread::sleep(Duration::from_millis(800));
+                return Ok(p);
+            }
+            Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+            Err(Error::NoDevice) => {
+                disconnected = true;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => return Err(e),
         }
-        std::thread::sleep(Duration::from_secs(1));
     }
     Err(Error::Timeout)
 }
 
 fn padded(app: &[u8]) -> Vec<u8> {
+    // compose() pads with 0xFF -- verification must expect the same
     let mut v = app.to_vec();
-    v.resize((ea9up_core::consts::CFG_BASE - ea9up_core::consts::APP_BASE) as usize, 0);
+    v.resize((ea9up_core::consts::CFG_BASE - ea9up_core::consts::APP_BASE) as usize, 0xFF);
     v
 }
 
@@ -269,6 +343,12 @@ fn sha256(bytes: &[u8]) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // closing mid-write loses the verification step -- cancel the close
+        // while any device operation is running
+        if ctx.input(|i| i.viewport().close_requested()) && self.locked() {
+            self.last_error = Some(t!("close_while_busy").to_string());
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.try_msg();
         if !matches!(self.phase, Phase::Idle) {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -294,7 +374,10 @@ impl eframe::App for App {
             self.params_section(ui, ctx);
             if let Some(err) = &self.last_error {
                 ui.add_space(8.0);
-                ui.colored_label(egui::Color32::DARK_RED, format!("{}: {}", t!("error_label"), err));
+                ui.colored_label(
+                    egui::Color32::DARK_RED,
+                    format!("{}: {}", t!("error_label"), localize_error(err)),
+                );
             }
         });
     }
@@ -344,9 +427,27 @@ impl App {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
                         self.image_path = Some(p.clone());
                         self.sidecar_path = Some(p.with_file_name("ea9up.json"));
+                        self.manifest_path =
+                            PathBuf::from(p.with_file_name("manifest.json")).exists().then(|| {
+                                p.with_file_name("manifest.json")
+                            });
                         self.load_sidecar();
                     }
                 }
+            });
+            ui.horizontal(|ui| {
+                let mlabel = self
+                    .manifest_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| t!("no_manifest").to_string());
+                ui.label(mlabel);
+                if ui.add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest"))).clicked() {
+                    self.manifest_path = rfd::FileDialog::new()
+                        .add_filter("json", &["json"])
+                        .pick_file();
+                }
+                ui.label(egui::RichText::new(t!("manifest_hint")).weak());
             });
             match self.phase {
                 Phase::Working if self.progress > 0.0 => {
@@ -369,7 +470,8 @@ impl App {
                 self.progress = 0.0;
                 self.last_error = None;
                 let path = self.image_path.clone().unwrap();
-                self.cmd_tx.send(Command::Flash { path }).ok();
+                let manifest = self.manifest_path.clone();
+                self.cmd_tx.send(Command::Flash { path, manifest }).ok();
                 ctx.request_repaint();
             }
         });
@@ -378,7 +480,19 @@ impl App {
     fn params_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.group(|ui| {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).weak());
+            if let Some(i) = self.device_lens {
+                ui.label(t!("current_preset", stop = STOPS[i as usize]));
+            }
             ui.horizontal(|ui| {
+                ui.label(t!("choose_preset"));
+                let selected = self.selected_preset.unwrap_or(11);
+                egui::ComboBox::from_id_salt("preset")
+                    .selected_text(format!("{} · {} mm", STOPS[selected], FOCALS[selected]))
+                    .show_ui(ui, |ui| {
+                        for (i, stop) in STOPS.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_preset, Some(i), format!("{stop} · {} mm", FOCALS[i]));
+                        }
+                    });
                 ui.label(t!("hardware_version"));
                 egui::ComboBox::from_id_salt("hw")
                     .selected_text(format!("v{}", self.hw))
@@ -386,10 +500,18 @@ impl App {
                         ui.selectable_value(&mut self.hw, 2, "v2");
                         ui.selectable_value(&mut self.hw, 1, "v1");
                     });
-                if let Some(i) = self.selected_preset {
-                    ui.label(t!("in_use_slot", av = STOPS[i].trim_start_matches("f/")));
-                }
             });
+            if let Some(j) = &self.device_journal {
+                let shown: Vec<String> = FOCALS
+                    .iter()
+                    .filter_map(|f| {
+                        ea9up_core::cfg::journal_get(j, *f).map(|v| format!("{f} mm → {v}"))
+                    })
+                    .collect();
+                if !shown.is_empty() {
+                    ui.label(egui::RichText::new(shown.join("  ·  ")).weak());
+                }
+            }
             ui.add_space(4.0);
             ui.label(t!("preset_table_title"));
             let locked = self.locked();
@@ -489,8 +611,15 @@ impl App {
     fn start_write(&mut self, _ctx: &egui::Context) {
         let Some(image_path) = self.image_path.clone() else { return };
         // Validate every row BEFORE any byte leaves -- fail loud, name the row.
-        let mut changes = vec![CfgChange::SetHw(self.hw)];
-        let mut expected_preset: Option<usize> = None;
+        let mut changes = Vec::new();
+        if let Some(i) = self.selected_preset {
+            if Some(i as u8) != self.device_lens {
+                changes.push(CfgChange::SetLens(i as u8));
+            }
+        }
+        if self.hw != self.device_hw.unwrap_or(self.hw) || self.device_hw.is_none() {
+            changes.push(CfgChange::SetHw(self.hw));
+        }
         for (i, row) in self.rows.iter().enumerate() {
             let user_focal = row.user_focal.trim().parse::<u16>().ok();
             if let Some(f) = user_focal {
@@ -513,15 +642,10 @@ impl App {
                     }
                 }
             }
-            if !row.name.is_empty() {
-                expected_preset.get_or_insert(i);
-            }
         }
-        if let Some(i) = expected_preset {
-            changes.push(CfgChange::SetLens(i as u8));
-        }
-        if changes.len() == 1 {
-            return; // only SetHw and nothing else would still be a write; allow it
+        if changes.is_empty() {
+            self.last_error = Some(t!("nothing_to_write").to_string());
+            return;
         }
         self.phase = Phase::Working;
         self.progress = 0.0;
@@ -573,4 +697,25 @@ mod i18n_tests {
             }
         }
     }
+}
+
+fn localize_error(raw: &str) -> String {
+    // Error detail strings stay English (engineering detail); the classes a
+    // user must act on get a localized lead-in so the recovery is readable.
+    if raw.contains("no adapter") {
+        return format!("{} -- {}", t!("no_device"), t!("no_device_hint"));
+    }
+    if raw.contains("multiple adapters") {
+        return t!("multi_device_hint").to_string();
+    }
+    if raw.contains("calibration sweep is active") {
+        return t!("err_active_cal").to_string();
+    }
+    if raw.contains("does not survive") || raw.contains("Verify") || raw.contains("flash write failed") {
+        return t!("recovery_hint", path = "/tmp/ea9up-recovery/recovery.bin").to_string();
+    }
+    if raw.contains("does not match this image") {
+        return t!("err_sidecar_drift").to_string();
+    }
+    raw.to_string()
 }

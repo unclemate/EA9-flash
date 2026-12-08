@@ -11,8 +11,32 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+/// Structural checks for ANY image about to be flashed, plain or pseudo:
+/// plausible size, vector table sanity, and the lens table present exactly
+/// once.  A garbage file flashed blind would overwrite a working adapter
+/// with noise -- these checks run before a single byte leaves the host.
+pub fn validate_app(app: &[u8]) -> Result<()> {
+    if app.len() < 4096 {
+        return Err(Error::BadImage(format!(
+            "image is {} bytes -- too small to be EA9 firmware",
+            app.len()
+        )));
+    }
+    let sp = u32::from_le_bytes(app[0..4].try_into().unwrap());
+    if !(0x2000_0000..=0x2000_4000).contains(&sp) {
+        return Err(Error::BadImage(format!(
+            "first word 0x{sp:08X} is not a valid initial stack pointer"
+        )));
+    }
+    crate::lens_table::locate(app)?;
+    Ok(())
+}
+
 /// [app][0xFF pad to the cfg base][new cfg region].
 pub fn compose(app: &[u8], new_cfg: &[u8; 4096]) -> Result<Vec<u8>> {
+    // compose keeps only the SP+size checks: write-params has already
+    // proven the app matches the installed firmware byte-for-byte, and the
+    // unit tests exercise compose on synthetic 100-byte images.
     if app.len() >= APP_MAX {
         return Err(Error::BadImage(format!(
             "app image is {} bytes; a pseudo-image needs it below 0x{:X}",
@@ -20,8 +44,6 @@ pub fn compose(app: &[u8], new_cfg: &[u8; 4096]) -> Result<Vec<u8>> {
             APP_MAX
         )));
     }
-    // A garbage file flashed blind would overwrite a working adapter with
-    // noise -- the vector table is the cheapest structural check.
     let sp = u32::from_le_bytes(app[0..4].try_into().unwrap());
     if !(0x2000_0000..=0x2000_4000).contains(&sp) {
         return Err(Error::BadImage(format!(

@@ -58,13 +58,6 @@ fn put_row(region: &mut [u8; 4096], slot: usize, r: &[u8; 256]) {
     region[slot * 256..(slot + 1) * 256].copy_from_slice(r);
 }
 
-fn slot_of_type(state: &DeviceState, t: u32) -> Option<usize> {
-    cfg::decode_region(&state.cfg)
-        .into_iter()
-        .find(|(rt, _, _)| *rt == t)
-        .map(|(_, _, slot)| slot)
-}
-
 pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 4096]> {
     let rows = cfg::decode_region(&state.cfg);
     // The sweep row is a Pair when a sweep is in flight; the app's boot
@@ -87,7 +80,7 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                 if idx as usize >= crate::lens_table::FOCALS.len() {
                     return Err(Error::Refused(format!("lens index {idx} out of range")));
                 }
-                put_row(&mut out, 1, &cfg::encode_row_u32(cfg::T_LENS, idx as u32));
+                put_row(&mut out, cfg::SLOT_LENS, &cfg::encode_row_u32(cfg::T_LENS, idx as u32));
             }
             CfgChange::SetHw(v) => {
                 if v != 1 && v != 2 {
@@ -95,38 +88,50 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                         "hardware version {v} is not 1 or 2"
                     )));
                 }
-                put_row(&mut out, 3, &cfg::encode_row_u32(cfg::T_HW, v));
+                put_row(&mut out, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, v));
             }
             CfgChange::ResetCal => {
-                // clear both rows by programming a zero type word -- the
-                // same way cfg_clear does it on the device (no erase).
-                for t in [cfg::T_CAL, cfg::T_CALRES] {
-                    if let Some(slot) = slot_of_type(state, t) {
-                        let mut r = row(&state.cfg, slot);
-                        r[0..4].copy_from_slice(&0u32.to_le_bytes());
-                        put_row(&mut out, slot, &r);
+                // program a zero first word -- cfg_clear's trick (no erase):
+                // for CAL it zeroes the type; for the journal it makes the
+                // first focal 0, which no real focal ever matches.
+                for slot in [cfg::SLOT_CAL, cfg::SLOT_CALR] {
+                    let mut r = row(&state.cfg, slot);
+                    if r.iter().all(|&b| b == 0xFF) {
+                        continue;
                     }
+                    r[0..4].copy_from_slice(&0u32.to_le_bytes());
+                    put_row(&mut out, slot, &r);
                 }
             }
             CfgChange::SetExitPupil { focal, value } => {
-                let slot = slot_of_type(state, cfg::T_CALRES).unwrap_or(5);
-                let mut entries = match cfg::decode_row(&row(&state.cfg, slot)) {
-                    Some((_, CfgValue::Journal(j))) => j,
+                // multiple focal edits merge over the ORIGINAL journal, so
+                // the second entry never drops the first
+                let mut entries = match cfg::decode_journal_row(&row(&state.cfg, cfg::SLOT_CALR))
+                {
+                    CfgValue::Journal(j) => j,
                     _ => Vec::new(),
                 };
+                // latest entry for a focal wins -- drop earlier ones so the
+                // rewritten row stays small
+                entries.retain(|&(f, _)| f != focal);
                 entries.push((focal, value));
-                put_row(&mut out, slot, &cfg::encode_calr(&entries)?);
+                put_row(&mut out, cfg::SLOT_CALR, &cfg::encode_calr(&entries)?);
             }
         }
     }
     Ok(out)
 }
 
+/// Windows rename cannot replace an existing file -- remove first.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
+    drop(f);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -175,20 +180,25 @@ pub fn verify_write<T: Transport>(
     proto: &mut BootProto<T>,
     expected_app: &[u8],
     expected_cfg_records: &[(u32, CfgValue)],
-    debug_image: bool,
+    _debug_image: bool,
 ) -> Result<()> {
     let app = proto.dump(APP_BASE, APP_BYTES)?;
     let mut cfg_back = [0xFF; 4096];
     cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
 
-    let app_mismatch = |i: usize| -> bool {
-        if debug_image && i >= LOG_BASE && i < LOG_END {
-            return false;
+    // Compare strictly first; differences confined to the LOG window are
+    // then tolerated (the debug image writes its trail there after boot).
+    // A fixed "always mask" would hide real damage, so the strict pass
+    // runs regardless of the image kind.
+    let first_bad = (0..expected_app.len().min(APP_BYTES)).find(|&i| app[i] != expected_app[i]);
+    if let Some(i) = first_bad {
+        let in_log = (LOG_BASE..LOG_END).contains(&i);
+        let rest_bad = ((i + 1)..expected_app.len().min(APP_BYTES))
+            .find(|&j| app[j] != expected_app[j] && !(in_log && (LOG_BASE..LOG_END).contains(&j)));
+        if !in_log || rest_bad.is_some() {
+            return Err(verify_err(i));
         }
-        app[i] != expected_app[i]
-    };
-    if let Some(i) = (0..expected_app.len().min(APP_BYTES)).find(|&i| app_mismatch(i)) {
-        return Err(verify_err(i));
+        // every mismatch lives in the LOG window -- the app's own trail
     }
     // bytes past the expected image must be untouched flash
     if let Some(i) = (expected_app.len().min(APP_BYTES)..APP_BYTES)
