@@ -561,7 +561,7 @@ impl App {
             // header and body are the same table, not two grids
             // fill the space left between the section header and the bottom
             // buttons instead of a fixed pixel cap
-            let table_h = (ui.available_height() - 60.0_f32).max(120.0_f32);
+            let table_h = (ui.available_height() - 92.0_f32).max(120.0_f32);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
@@ -593,8 +593,8 @@ impl App {
                             r.col(|ui| {
                                 ui.add_enabled(
                                     !locked,
-                                    egui::TextEdit::singleline(&mut row.name)
-                                        .desired_width(260.0),
+                                    // no width cap: the remainder column stretches
+                                    egui::TextEdit::singleline(&mut row.name),
                                 );
                             });
                             r.col(|ui| {
