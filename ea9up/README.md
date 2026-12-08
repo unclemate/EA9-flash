@@ -69,6 +69,15 @@ ea9up-cli verify <image>
 `--manifest` is a JSON `{"version": "1.9.0", "sha256": "..."}` binding the
 START version triplet to the image hash.
 
+## Troubleshooting
+
+- **"No adapter found" but it is listed in lsusb**: permission problem —
+  install `99-ea9up.rules`, then **unplug and replug** (the ACL is granted
+  at plug time; `udevadm trigger` alone is not enough).
+- **CHECK reports 0.0.0 and READ echoes the request frame**: the bootloader
+  is wedged (usually after a USB session was interrupted mid-stream).
+  Reflashing any valid image resets it — nothing is lost.
+
 ## Hardware notes (measured, see docs/superpowers)
 
 - The bootloader accepts ~99 KB streams (proven 2026-12-08); read-back
