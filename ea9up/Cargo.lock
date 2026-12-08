@@ -794,6 +794,7 @@ dependencies = [
  "ea9up-core",
  "eframe",
  "egui_extras",
+ "image",
  "rfd",
  "rust-i18n",
  "sha2",

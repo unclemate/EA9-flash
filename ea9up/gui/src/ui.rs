@@ -91,6 +91,17 @@ fn card<R>(ui: &mut egui::Ui, dark: bool, body: impl FnOnce(&mut egui::Ui) -> R)
         .inner
 }
 
+/// The bundled logo (a 128px PNG distilled from logo.webp), decoded once.
+pub fn logo_image() -> egui::ColorImage {
+    let png = include_bytes!("../assets/logo.png");
+    let img = image::load_from_memory(png).expect("bundled logo.png is valid");
+    let img = img.to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    )
+}
+
 fn visuals(dark: bool) -> egui::Visuals {
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let (bg, text) = if dark { (DARK_BG, DARK_TEXT) } else { (LIGHT_BG, LIGHT_TEXT) };
@@ -134,6 +145,7 @@ pub struct App {
     lang_zh: bool,
     dark: bool,
     show_about: bool,
+    logo_tex: Option<egui::TextureHandle>,
 }
 
 impl App {
@@ -171,6 +183,7 @@ impl App {
             lang_zh: true,
             dark: true,
             show_about: false,
+            logo_tex: None,
         }
     }
 
@@ -438,6 +451,11 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                let tex = self
+                    .logo_tex
+                    .get_or_insert_with(|| ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR))
+                    .clone();
+                ui.add(egui::Image::new(&tex).max_size(egui::vec2(22.0_f32, 22.0_f32)));
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -468,6 +486,11 @@ impl eframe::App for App {
                 .resizable(false)
                 .collapsible(false)
                 .show(ctx, |ui| {
+                    let tex = self
+                        .logo_tex
+                        .get_or_insert_with(|| ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR))
+                    .clone();
+                    ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
                     ui.add_space(4.0_f32);
                     ui.label("玛特大叔");

@@ -12,10 +12,17 @@ rust_i18n::i18n!("locales");
 fn main() {
     rust_i18n::set_locale(&sys_locale_or_default());
 
+    let logo = ui::logo_image();
+    let icon = egui::IconData {
+        width: logo.width() as u32,
+        height: logo.height() as u32,
+        rgba: logo.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect(),
+    };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([450.0, 720.0])
-            .with_title(rust_i18n::t!("app_title").to_string()),
+            .with_title(rust_i18n::t!("app_title").to_string())
+            .with_icon(std::sync::Arc::new(icon)),
         ..Default::default()
     };
     eframe::run_native(
