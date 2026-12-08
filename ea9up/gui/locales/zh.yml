@@ -50,3 +50,4 @@ err_permission: "找到了适配器但当前用户无权打开——安装 udev 
 
 dark_mode: "深色"
 light_mode: "浅色"
+about: "关于"

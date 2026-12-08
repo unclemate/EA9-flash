@@ -133,6 +133,7 @@ pub struct App {
     device_names: Vec<(u16, String)>,
     lang_zh: bool,
     dark: bool,
+    show_about: bool,
 }
 
 impl App {
@@ -169,6 +170,7 @@ impl App {
             device_names: Vec::new(),
             lang_zh: true,
             dark: true,
+            show_about: false,
         }
     }
 
@@ -446,9 +448,25 @@ impl eframe::App for App {
                         self.lang_zh = !self.lang_zh;
                         rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
                     }
+                    if ui.button(t!("about")).clicked() {
+                        self.show_about = !self.show_about;
+                    }
                 });
             });
         });
+
+        if self.show_about {
+            egui::Window::new(t!("about"))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
+                .resizable(false)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
+                    ui.add_space(4.0_f32);
+                    ui.label("玛特大叔");
+                    ui.hyperlink_to("https://github.com/unclemate", "https://github.com/unclemate");
+                });
+        }
 
         egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
             self.device_section(ui);

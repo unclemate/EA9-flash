@@ -50,3 +50,4 @@ err_permission: "The adapter is present but this user may not open it -- install
 
 dark_mode: "Dark"
 light_mode: "Light"
+about: "About"
