@@ -18,6 +18,8 @@ pub enum Error {
     Verify { addr: u32, offset: usize },
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
