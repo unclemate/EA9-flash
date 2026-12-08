@@ -467,9 +467,12 @@ impl eframe::App for App {
                     ui.hyperlink_to("https://github.com/unclemate", "https://github.com/unclemate");
                 });
             // click outside the window closes it
-            let inside = win.and_then(|w| w.response.rect.contains(ctx.input(|i| i.pointer.interact_pos())));
             let clicked = ctx.input(|i| i.pointer.any_click());
-            if clicked && inside == Some(false) {
+            let pos = ctx.input(|i| i.pointer.interact_pos());
+            let outside = win
+                .map(|w| pos.map(|p| w.response.rect.contains(p)) != Some(true))
+                .unwrap_or(false);
+            if clicked && outside {
                 self.show_about = false;
             }
         }
