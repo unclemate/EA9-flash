@@ -41,7 +41,7 @@ fn install_fonts(cc: &eframe::CreationContext<'_>) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "cjk".into(),
-        egui::FontData::from_static(include_bytes!("../assets/HarmonyOS_Sans_SC_Regular.ttf"))
+        egui::FontData::from_static(include_bytes!("../assets/HarmonyOS-SC-subset.ttf"))
             .into(),
     );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {

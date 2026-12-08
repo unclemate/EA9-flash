@@ -722,3 +722,26 @@ fn localize_error(raw: &str) -> String {
     }
     raw.to_string()
 }
+
+#[cfg(test)]
+mod font_tests {
+    /// The bundled font is a SUBSET covering exactly font-chars.txt.  Every
+    /// character the UI can display (zh.yml is the source of all dynamic
+    /// Chinese) must be in that set, or it renders as a box.  Re-run
+    /// pyftsubset after editing a locale (see README).
+    #[test]
+    fn every_displayable_char_is_in_the_font_subset() {
+        let chars = include_str!("../assets/font-chars.txt");
+        for text in [
+            include_str!("../locales/zh.yml"),
+            include_str!("../locales/en.yml"),
+        ] {
+            for c in text.chars() {
+                if c.is_whitespace() {
+                    continue;
+                }
+                assert!(chars.contains(c), "char {c:?} is missing from the font subset -- regenerate gui/assets (see README)");
+            }
+        }
+    }
+}

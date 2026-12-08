@@ -11,6 +11,13 @@ ea9up/
   gui/    ea9up-gui     — egui window, zh/en, implements the approved mockup
 ```
 
+## Font
+
+`gui/assets/HarmonyOS-SC-subset.ttf` is a subset (~80 KB) covering exactly the
+characters in `font-chars.txt` (all of zh.yml + ASCII).  After editing a
+locale, regenerate the subset with pyftsubset (pip fonttools) over the new
+character set -- the unit test `font_tests::...` fails when it goes stale.
+
 ## Build
 
 ```bash
