@@ -109,6 +109,8 @@ fn visuals(dark: bool) -> egui::Visuals {
         v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(38, 43, 51);
         v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(44, 50, 59);
     } else {
+        // inputs on white cards need a visible border
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(208, 213, 218));
         v.widgets.hovered.weak_bg_fill = LIGHT_BG;
         v.widgets.active.weak_bg_fill = LIGHT_STROKE;
     }
@@ -448,7 +450,7 @@ impl eframe::App for App {
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
             self.device_section(ui);
             ui.add_space(16.0);
             self.flash_section(ui, ctx);
@@ -557,13 +559,17 @@ impl App {
             let locked = self.locked();
             // one table with a sticky header -- the columns align because
             // header and body are the same table, not two grids
+            // fill the space left between the section header and the bottom
+            // buttons instead of a fixed pixel cap
+            let table_h = (ui.available_height() - 60.0_f32).max(120.0_f32);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
-                .max_scroll_height(210.0_f32)
+                .max_scroll_height(table_h)
                 .column(egui_extras::Column::auto())
                 .column(egui_extras::Column::auto().clip(true))
-                .column(egui_extras::Column::auto().clip(true))
+                // name column stretches so the table spans the card width
+                .column(egui_extras::Column::remainder().clip(true))
                 .column(egui_extras::Column::auto())
                 .header(22.0_f32, |mut h| {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
