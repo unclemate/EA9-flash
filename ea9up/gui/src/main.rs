@@ -14,7 +14,7 @@ fn main() {
 
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 720.0])
+            .with_inner_size([450.0, 360.0])
             .with_title(rust_i18n::t!("app_title").to_string()),
         ..Default::default()
     };
