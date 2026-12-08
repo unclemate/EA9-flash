@@ -15,11 +15,17 @@ const CHUNK: usize = 64;
 pub struct BootProto<T: Transport> {
     t: T,
     timeout_ms: u32,
+    progress: Option<Box<dyn FnMut(f32) + Send>>,
 }
 
 impl<T: Transport> BootProto<T> {
     pub fn new(t: T) -> Self {
-        Self { t, timeout_ms: 5000 }
+        Self { t, timeout_ms: 5000, progress: None }
+    }
+
+    /// Receives 0.0..=1.0 while the DATA stream runs (the GUI's progress bar).
+    pub fn set_progress(&mut self, f: Option<Box<dyn FnMut(f32) + Send>>) {
+        self.progress = f;
     }
 
     pub fn set_timeout(&mut self, timeout_ms: u32) {
@@ -89,6 +95,9 @@ impl<T: Transport> BootProto<T> {
             self.t.send(chunk)?;
             self.t.recv(self.timeout_ms).map_err(|_| Error::Timeout)?;
             pos += CHUNK;
+            if let Some(f) = self.progress.as_mut() {
+                f(pos as f32 / (limit + CHUNK) as f32);
+            }
         }
         Ok(())
     }

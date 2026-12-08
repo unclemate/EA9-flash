@@ -315,6 +315,7 @@ fn cmd_names(args: &[String]) -> Result<()> {
                 select_av: ea9up_core::lens_table::select_av(f),
                 focal_mm: f,
                 name: format!("preset {i}"),
+                user_focal_mm: None,
             })
             .collect(),
     });

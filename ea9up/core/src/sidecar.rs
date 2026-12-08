@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Sidecar {
@@ -24,6 +24,11 @@ pub struct SidecarEntry {
     pub select_av: u16,
     pub focal_mm: u16,
     pub name: String,
+    /// The user's lens for this slot, as typed in the UI.  Slot identity is
+    /// still (select_av, focal_mm) -- this is display metadata and the
+    /// label the user recognizes; it does not rekey the compiled table.
+    #[serde(default)]
+    pub user_focal_mm: Option<u16>,
 }
 
 impl Sidecar {

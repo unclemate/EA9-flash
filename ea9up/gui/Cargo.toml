@@ -9,3 +9,8 @@ path = "src/main.rs"
 
 [dependencies]
 ea9up-core = { path = "../core" }
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rust-i18n = "3"
+sys-locale = "0.3"
+rfd = "0.15"
+sha2 = "0.10"

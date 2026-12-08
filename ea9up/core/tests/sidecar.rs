@@ -1,11 +1,11 @@
 use ea9up_core::lens_table::{self, FOCALS};
-use ea9up_core::sidecar::{Sidecar, SidecarEntry};
+use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
 use std::path::PathBuf;
 
 fn sidecar() -> Sidecar {
     Sidecar {
         image_sha256: "deadbeef".into(),
-        schema: 1,
+        schema: sidecar::SCHEMA,
         entries: FOCALS
             .iter()
             .enumerate()
@@ -13,6 +13,7 @@ fn sidecar() -> Sidecar {
                 select_av: lens_table::select_av(f),
                 focal_mm: f,
                 name: format!("Lens {i}"),
+                user_focal_mm: None,
             })
             .collect(),
     }
@@ -41,7 +42,7 @@ fn save_and_load_round_trip() {
     sc.save(&path).unwrap();
     let loaded = Sidecar::load(&path).unwrap().unwrap();
     assert_eq!(loaded.image_sha256, "deadbeef");
-    assert_eq!(loaded.schema, 1);
+    assert_eq!(loaded.schema, sidecar::SCHEMA);
     assert_eq!(loaded.entries.len(), 27);
     assert_eq!(loaded.entries[3].name, "Lens 3");
     let _ = std::fs::remove_file(&path);
@@ -67,6 +68,7 @@ fn can_apply_is_false_when_an_entry_focal_drifts() {
     let (app, _off) = table_app();
     let mut sc = sidecar();
     sc.entries[5].focal_mm = 99;
+    sc.entries[5].user_focal_mm = Some(99);
     assert!(!sc.can_apply("deadbeef", &app));
 }
 
