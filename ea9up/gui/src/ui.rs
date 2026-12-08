@@ -230,7 +230,10 @@ impl App {
                     self.progress = p;
                     self.phase = Phase::Working;
                 }
-                Msg::ReplugWait => self.phase = Phase::Replug,
+                Msg::ReplugWait => {
+                    self.progress = 0.0;
+                    self.phase = Phase::Replug;
+                }
                 Msg::VerifiedOk => {
                     self.phase = Phase::Idle;
                     self.last_error = None;
@@ -578,16 +581,19 @@ impl App {
                 }
             });
             match self.phase {
-                Phase::Working if self.progress > 0.0 => {
+                Phase::Working | Phase::Replug => {
+                    // bar from the first moment: the pre-flash check and the
+                    // post-replug verify both feed it via dump() callbacks
                     ui.add(
                         egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
                             .fill(ACCENT)
                             .show_percentage(),
                     );
-                    ui.label(t!("flash_started"));
-                }
-                Phase::Replug => {
-                    ui.label(t!("replug_wait"));
+                    if matches!(self.phase, Phase::Replug) {
+                        ui.label(t!("replug_wait"));
+                    } else if self.progress > 0.0 {
+                        ui.label(t!("flash_started"));
+                    }
                 }
                 _ => {}
             }

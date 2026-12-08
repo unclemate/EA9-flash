@@ -138,9 +138,10 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         && installed_app[patched.len()..].iter().all(|&b| b == 0x00 || b == 0xFF);
     let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
     println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
+    progress_printer(&mut p);
     p.start(version)?;
     p.stream(&patched)?;
-    println!("done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
+    println!("\n done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
     Ok(())
 }
 
@@ -236,9 +237,17 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
 
     // Pass 2: after replug, verify against the decoded records.
     let mut p2 = wait_for_device(120)?;
+    progress_printer(&mut p2);
     pipeline::verify_write(&mut p2, &padded_app(&app), &expected, true)?;
     println!("verified -- parameters written and flash checked");
     Ok(())
+}
+
+/// Reused for stream and verify: one in-place "\r 42%" line per callback.
+fn progress_printer(p: &mut BootProto<transport_hid::HidTransport>) {
+    p.set_progress(Some(Box::new(|f| {
+        eprint!("\r{:>3.0}%", (f * 100.0).clamp(0.0, 100.0));
+    })));
 }
 
 fn padded_app(app: &[u8]) -> Vec<u8> {

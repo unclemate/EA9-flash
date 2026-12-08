@@ -70,11 +70,17 @@ impl<T: Transport> BootProto<T> {
         })
     }
 
-    /// READ pages until `len` bytes are collected.
+    /// READ pages until `len` bytes are collected.  Progress callback
+    /// (same channel as `stream`) reports the read fraction 0..1, so the
+    /// post-replug verify pass shows movement instead of hanging.
     pub fn dump(&mut self, base: u32, len: usize) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(len);
-        for i in (0..len).step_by(CHUNK) {
-            out.extend_from_slice(&self.read_at(base + i as u32)?);
+        let pages = len / CHUNK + 1;
+        for (i, off) in (0..len).step_by(CHUNK).enumerate() {
+            out.extend_from_slice(&self.read_at(base + off as u32)?);
+            if let Some(f) = self.progress.as_mut() {
+                f(((i + 1) as f32 / pages as f32).min(1.0));
+            }
         }
         out.truncate(len);
         Ok(out)
