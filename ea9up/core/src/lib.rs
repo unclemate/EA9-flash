@@ -19,3 +19,4 @@ pub mod transport_hid;
 pub mod cfg;
 pub mod pseudo;
 pub mod lens_table;
+pub mod pipeline;

@@ -1,0 +1,217 @@
+//! The parameter-write pipeline: read the device, merge the requested
+//! changes over the read-back cfg (everything untouched is carried
+//! verbatim -- that is what keeps the calibration journal), save a
+//! recovery bundle, flash the pseudo-image, then verify after replug.
+//!
+//! Safety notes baked into this file:
+//! - A device with an active CAL2 sweep refuses every change except an
+//!   explicit reset: the app's boot would resume and rewrite that sweep,
+//!   fighting what we just flashed.
+//! - The recovery bundle is on disk BEFORE the first START byte leaves;
+//!   it is the documented recovery for any failure or power loss.
+//! - Verification compares cfg as decoded records, not raw bytes: the app
+//!   legitimately rewrites cfg at boot (LEN2 normalization, sweep resume).
+
+use crate::bootproto::BootProto;
+use crate::cfg::{self, CfgValue};
+use crate::consts::{APP_BASE, CFG_BASE, CFG_LEN, PAGE};
+use crate::error::{Error, Result};
+use crate::pseudo::compose;
+use crate::transport::Transport;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const APP_BYTES: usize = (CFG_BASE - APP_BASE) as usize;
+/// The debug image's diagnostic-trail window, rewritten by the app itself.
+const LOG_BASE: usize = 0x16000 - APP_BASE as usize;
+const LOG_END: usize = 0x1C000 - APP_BASE as usize;
+
+pub struct DeviceState {
+    pub version: (u8, u8, u8),
+    pub app: Vec<u8>,
+    pub cfg: [u8; 4096],
+}
+
+pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
+    let version = proto.check()?;
+    let app = proto.dump(APP_BASE, APP_BYTES)?;
+    let mut cfg = [0xFF; 4096];
+    cfg.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    Ok(DeviceState { version, app, cfg })
+}
+
+#[derive(Debug, Clone)]
+pub enum CfgChange {
+    SetLens(u8),
+    SetHw(u32),
+    ResetCal,
+    SetExitPupil { focal: u16, value: u16 },
+}
+
+fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
+    let mut r = [0xFF; 256];
+    r.copy_from_slice(&region[slot * 256..(slot + 1) * 256]);
+    r
+}
+
+fn put_row(region: &mut [u8; 4096], slot: usize, r: &[u8; 256]) {
+    region[slot * 256..(slot + 1) * 256].copy_from_slice(r);
+}
+
+fn slot_of_type(state: &DeviceState, t: u32) -> Option<usize> {
+    cfg::decode_region(&state.cfg)
+        .into_iter()
+        .find(|(rt, _, _)| *rt == t)
+        .map(|(_, _, slot)| slot)
+}
+
+pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 4096]> {
+    let rows = cfg::decode_region(&state.cfg);
+    // The sweep row is a Pair when a sweep is in flight; the app's boot
+    // would resume it, so any other change on such a device is refused.
+    let active_cal2 = rows.iter().any(|&(t, ref v, _)| {
+        t == cfg::T_CAL && matches!(v, CfgValue::Pair(_, _))
+    });
+    if active_cal2 && !matches!(changes, [CfgChange::ResetCal]) {
+        return Err(Error::Refused(
+            "a calibration sweep is active on the device -- finish or reset \
+             it on the camera before writing parameters"
+                .into(),
+        ));
+    }
+
+    let mut out = state.cfg;
+    for ch in changes {
+        match *ch {
+            CfgChange::SetLens(idx) => {
+                if idx as usize >= crate::lens_table::FOCALS.len() {
+                    return Err(Error::Refused(format!("lens index {idx} out of range")));
+                }
+                put_row(&mut out, 1, &cfg::encode_row_u32(cfg::T_LENS, idx as u32));
+            }
+            CfgChange::SetHw(v) => {
+                if v != 1 && v != 2 {
+                    return Err(Error::Refused(format!(
+                        "hardware version {v} is not 1 or 2"
+                    )));
+                }
+                put_row(&mut out, 3, &cfg::encode_row_u32(cfg::T_HW, v));
+            }
+            CfgChange::ResetCal => {
+                // clear both rows by programming a zero type word -- the
+                // same way cfg_clear does it on the device (no erase).
+                for t in [cfg::T_CAL, cfg::T_CALRES] {
+                    if let Some(slot) = slot_of_type(state, t) {
+                        let mut r = row(&state.cfg, slot);
+                        r[0..4].copy_from_slice(&0u32.to_le_bytes());
+                        put_row(&mut out, slot, &r);
+                    }
+                }
+            }
+            CfgChange::SetExitPupil { focal, value } => {
+                let slot = slot_of_type(state, cfg::T_CALRES).unwrap_or(5);
+                let mut entries = match cfg::decode_row(&row(&state.cfg, slot)) {
+                    Some((_, CfgValue::Journal(j))) => j,
+                    _ => Vec::new(),
+                };
+                entries.push((focal, value));
+                put_row(&mut out, slot, &cfg::encode_calr(&entries)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn app_matches_installed(state: &DeviceState, app_for_flash: &[u8]) -> bool {
+    if app_for_flash.len() > APP_BYTES || app_for_flash.len() >= crate::consts::APP_MAX {
+        return false;
+    }
+    if app_for_flash != &state.app[..app_for_flash.len()] {
+        return false;
+    }
+    // the unread tail of the installed app must be untouched flash
+    state.app[app_for_flash.len()..]
+        .iter()
+        .all(|&b| b == 0x00 || b == 0xFF)
+}
+
+/// Save the bundle, then flash [app][pad][new_cfg].  The caller closes the
+/// device, asks the user to replug, reopens, and calls `verify_write`.
+pub fn write_params<T: Transport>(
+    proto: &mut BootProto<T>,
+    state: &DeviceState,
+    app_for_flash: &[u8],
+    new_cfg: &[u8; 4096],
+    bundle_dir: &Path,
+) -> Result<PathBuf> {
+    if !app_matches_installed(state, app_for_flash) {
+        return Err(Error::Refused(
+            "the supplied image does not match the installed firmware -- \
+             write-params flashes the image it runs on; use the flash \
+             command with a manifest to change firmware first"
+                .into(),
+        ));
+    }
+    let image = compose(app_for_flash, new_cfg)?;
+    let mut bundle = state.app.clone();
+    bundle.extend_from_slice(&state.cfg);
+    let bundle_path = bundle_dir.join("recovery.bin");
+    atomic_write(&bundle_path, &bundle)?;
+    proto.start(state.version)?;
+    proto.stream(&image)?;
+    Ok(bundle_path)
+}
+
+pub fn verify_write<T: Transport>(
+    proto: &mut BootProto<T>,
+    expected_app: &[u8],
+    expected_cfg_records: &[(u32, CfgValue)],
+    debug_image: bool,
+) -> Result<()> {
+    let app = proto.dump(APP_BASE, APP_BYTES)?;
+    let mut cfg_back = [0xFF; 4096];
+    cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+
+    let app_mismatch = |i: usize| -> bool {
+        if debug_image && i >= LOG_BASE && i < LOG_END {
+            return false;
+        }
+        app[i] != expected_app[i]
+    };
+    if let Some(i) = (0..expected_app.len().min(APP_BYTES)).find(|&i| app_mismatch(i)) {
+        return Err(verify_err(i));
+    }
+    // bytes past the expected image must be untouched flash
+    if let Some(i) = (expected_app.len().min(APP_BYTES)..APP_BYTES)
+        .find(|&i| app[i] != 0x00 && app[i] != 0xFF)
+    {
+        return Err(verify_err(i));
+    }
+
+    // cfg: every expected record must decode equal on the device.  A
+    // missing or differing record is a flash verification failure, not a
+    // refusal -- the device may be half-written, hence Verify.
+    let got = cfg::decode_region(&cfg_back);
+    for (t, v) in expected_cfg_records {
+        let ok = got
+            .iter()
+            .any(|&(gt, ref gv, _)| gt == *t && gv == v);
+        if !ok {
+            return Err(Error::Verify { addr: CFG_BASE, offset: 0 });
+        }
+    }
+    Ok(())
+}
+
+fn verify_err(offset: usize) -> Error {
+    Error::Verify { addr: APP_BASE + offset as u32, offset }
+}
