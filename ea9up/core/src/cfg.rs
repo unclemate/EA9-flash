@@ -21,6 +21,7 @@ pub const T_LENS: u32 = fourcc(b'L', b'E', b'N', b'2');
 pub const T_HW: u32 = fourcc(b'H', b'W', b'V', b'2');
 pub const T_CAL: u32 = fourcc(b'C', b'A', b'L', b'2');
 pub const T_CALRES: u32 = fourcc(b'C', b'A', b'L', b'R');
+pub const T_NAME: u32 = fourcc(b'N', b'A', b'M', b'2');
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CfgValue {
@@ -88,6 +89,84 @@ pub const SLOT_HW: usize = 3;
 pub const SLOT_CAL: usize = 4;
 pub const SLOT_CALR: usize = 5;
 
+/// The per-focal lens names: rows 6..=14, each `[T_NAME, entry...]` with up
+/// to three entries of 17 words -- the focal as u32, then 64 name bytes,
+/// NUL-padded.  The firmware only reserves these rows (cfg.c refuses to
+/// write them); the host composes and decodes them, like the rest of the
+/// write-params path.  Writing a name needs an erase, so this is not an
+/// append journal -- the whole region is rewritten by write_params anyway.
+pub const SLOT_NAME_BASE: usize = 6;
+pub const NAME_ROWS: usize = 9;
+const NAME_ENTRIES_PER_ROW: usize = 3;
+const NAME_ENTRY_WORDS: usize = 17; // focal word + 64 name bytes
+pub const NAME_MAX: usize = (NAME_ENTRY_WORDS - 1) * 4 - 1; // 63, room for NUL
+
+/// Scan the name rows: (focal, name) pairs, one entry per table preset.
+pub fn decode_names(region: &[u8; REGION_BYTES]) -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    for slot in SLOT_NAME_BASE..SLOT_NAME_BASE + NAME_ROWS {
+        let mut row = [0xFF; ROW_BYTES];
+        row.copy_from_slice(&region[slot * ROW_BYTES..(slot + 1) * ROW_BYTES]);
+        if word(&row, 0) != T_NAME {
+            continue;
+        }
+        for e in 0..NAME_ENTRIES_PER_ROW {
+            let base = 1 + e * NAME_ENTRY_WORDS;
+            if base + NAME_ENTRY_WORDS > ROW_WORDS {
+                break;
+            }
+            let focal = word(&row, base);
+            if focal == u32::MAX {
+                continue; // absent entry
+            }
+            let bytes = &row[(base + 1) * 4..(base + NAME_ENTRY_WORDS) * 4];
+            let end = bytes.iter().position(|&b| b == 0 || b == 0xFF).unwrap_or(bytes.len());
+            if end > 0 {
+                out.push((focal as u16, String::from_utf8_lossy(&bytes[..end]).into_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// Encode the name rows for `entries` (focal must be a table focal, name at
+/// most NAME_MAX bytes).  Returns (slot, row) pairs for rows 6..=14; rows
+/// with no entries come back blank, so a removed name really disappears.
+pub fn encode_names(entries: &[(u16, String)]) -> Result<Vec<(usize, [u8; ROW_BYTES])>> {
+    let mut rows = vec![[0xFF; ROW_BYTES]; NAME_ROWS];
+    for (focal, name) in entries {
+        if !FOCALS.contains(focal) {
+            return Err(Error::Refused(format!(
+                "focal {focal} is not a lens-table focal"
+            )));
+        }
+        let bytes = name.as_bytes();
+        if bytes.len() > NAME_MAX {
+            return Err(Error::Refused(format!(
+                "name of {} bytes exceeds the {}-byte limit",
+                bytes.len(),
+                NAME_MAX
+            )));
+        }
+    }
+    for (i, (focal, name)) in entries.iter().enumerate() {
+        let r = i / NAME_ENTRIES_PER_ROW;
+        let base = 1 + (i % NAME_ENTRIES_PER_ROW) * NAME_ENTRY_WORDS;
+        rows[r][base * 4..base * 4 + 4].copy_from_slice(&(*focal as u32).to_le_bytes());
+        let dst = &mut rows[r][(base + 1) * 4..(base + NAME_ENTRY_WORDS) * 4];
+        dst[..name.len()].copy_from_slice(name.as_bytes());
+        // trailing bytes stay 0xFF: NOR blank, reads as terminator
+    }
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut row)| {
+            row[0..4].copy_from_slice(&T_NAME.to_le_bytes());
+            (SLOT_NAME_BASE + i, row)
+        })
+        .collect())
+}
+
 pub fn decode_region(region: &[u8; REGION_BYTES]) -> Vec<(u32, CfgValue, usize)> {
     let mut out = Vec::new();
     for slot in 0..16 {
@@ -100,6 +179,12 @@ pub fn decode_region(region: &[u8; REGION_BYTES]) -> Vec<(u32, CfgValue, usize)>
         // decoding it through decode_row would invent a record.
         if slot == SLOT_CALR {
             out.push((T_CALRES, decode_journal_row(&row), slot));
+            continue;
+        }
+        // name rows carry a different payload shape -- verify them by raw
+        // bytes rather than pretending they are single-value records
+        if slot >= SLOT_NAME_BASE && slot < SLOT_NAME_BASE + NAME_ROWS && word(&row, 0) == T_NAME {
+            out.push((T_NAME, CfgValue::Raw(row.to_vec()), slot));
             continue;
         }
         if let Some((t, v)) = decode_row(&row) {

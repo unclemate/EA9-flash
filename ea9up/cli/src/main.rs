@@ -181,8 +181,17 @@ fn cmd_read_params() -> Result<()> {
                     }
                 }
             }
+        } else if t == ea9up_core::cfg::T_NAME {
+            // the name table prints below, merged across its rows
         } else {
             println!("cfg 0x{t:08X} = {v:?} (slot {slot})");
+        }
+    }
+    let names = ea9up_core::cfg::decode_names(&st.cfg);
+    if !names.is_empty() {
+        println!("lens names (host table):");
+        for (focal, name) in names {
+            println!("  {focal:>4} mm -> {name}");
         }
     }
     Ok(())
@@ -192,10 +201,10 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     let image_path = args
         .first()
         .ok_or_else(|| Error::Refused("write-params needs an image path".into()))?;
-    let changes = parse_changes(&args[1..])?;
+    let mut changes = parse_changes(&args[1..])?;
     if changes.is_empty() {
         return Err(Error::Refused(
-            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil)"
+            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil/--name)"
                 .into(),
         ));
     }
@@ -205,6 +214,20 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     // Pass 1: read, merge, save the bundle, flash.
     let mut p = open_device()?;
     let st = pipeline::read_device(&mut p)?;
+    // a --name flag edits one entry of the device's existing table (an
+    // empty name removes) -- it never rewrites the whole table
+    if let Some(pos) = changes.iter().position(|c| matches!(c, CfgChange::SetNames(_))) {
+        if let Some(CfgChange::SetNames(n)) = changes.get(pos) {
+            let mut merged = ea9up_core::cfg::decode_names(&st.cfg);
+            for (f, name) in n {
+                merged.retain(|(f2, _)| f2 != f);
+                if !name.is_empty() {
+                    merged.push((*f, name.clone()));
+                }
+            }
+            changes[pos] = CfgChange::SetNames(merged);
+        }
+    }
     let new_cfg = pipeline::apply_changes(&st, &changes)?;
     let expected = expected_records(&changes, &st)?;
     pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
@@ -269,6 +292,7 @@ fn bundle_dir() -> Result<PathBuf> {
 
 fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
     let mut out = Vec::new();
+    let mut names: Vec<(u16, String)> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -285,6 +309,16 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
                 out.push(CfgChange::SetHw(hw));
             }
             "--reset-cal" => out.push(CfgChange::ResetCal),
+            "--name" => {
+                let v = value(args, &mut i, "--name")?;
+                let (f, name) = v.split_once(':').ok_or_else(|| {
+                    Error::Refused("--name needs <focal>:<name>, e.g. 35:Summicron (an empty name removes)".into())
+                })?;
+                names.push((
+                    f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
+                    name.to_string(),
+                ));
+            }
             "--exit-pupil" => {
                 let v = value(args, &mut i, "--exit-pupil")?;
                 let (f, val) = v.split_once(':').ok_or_else(|| {
@@ -299,6 +333,9 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
             }
             other => return Err(Error::Refused(format!("unknown change {other:?}"))),
         }
+    }
+    if !names.is_empty() {
+        out.push(CfgChange::SetNames(names));
     }
     Ok(out)
 }

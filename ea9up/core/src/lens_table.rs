@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 
 /// Focal lengths in mm, one preset each, in dial order.
 pub const FOCALS: [u16; 27] = [
-    14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 80, 90, 100,
+    14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 85, 90, 100,
     110, 135, 140, 160, 180, 200, 220, 250, 280,
 ];
 
@@ -18,12 +18,13 @@ const NAME_LEN: usize = 64;
 
 /// The dial stop for focals whose nearest third stop of focal/10 is not the
 /// stop the generator bound them to (gen_optical.py's STOP_OVERRIDE).
-const STOP_OVERRIDES: [(u16, f64); 6] = [
+const STOP_OVERRIDES: [(u16, f64); 7] = [
     (15, 1.6),
     (21, 2.0),
     (24, 2.2),
     (60, 6.3),
     (75, 7.1),
+    (85, 8.0),
     (135, 13.0),
 ];
 

@@ -142,3 +142,32 @@ fn decode_region_lists_non_blank_slots() {
     assert_eq!(rows[0].2, 1);
     assert_eq!(rows[0].0, cfg::T_LENS);
 }
+
+#[test]
+fn names_roundtrip_through_a_region() {
+    let mut region = [0xFF; cfg::REGION_BYTES];
+    let entries = vec![
+        (FOCALS[0], "Summicron 50/2".to_string()),
+        (FOCALS[1], "a".repeat(cfg::NAME_MAX)),
+    ];
+    for (slot, row) in cfg::encode_names(&entries).unwrap() {
+        region[slot * cfg::ROW_BYTES..(slot + 1) * cfg::ROW_BYTES].copy_from_slice(&row);
+    }
+    let got = cfg::decode_names(&region);
+    assert_eq!(got, entries);
+
+    // an empty write clears every row -- removal really removes
+    let mut cleared = region;
+    for (slot, row) in cfg::encode_names(&[]).unwrap() {
+        cleared[slot * cfg::ROW_BYTES..(slot + 1) * cfg::ROW_BYTES].copy_from_slice(&row);
+    }
+    assert!(cfg::decode_names(&cleared).is_empty());
+
+    // limits fail loud
+    assert!(cfg::encode_names(&[(FOCALS[0], "x".repeat(cfg::NAME_MAX + 1).to_string())]).is_err());
+    assert!(cfg::encode_names(&[(1234, "no".to_string())]).is_err());
+
+    // verify sees the rows as raw records, not invented single values
+    let recs = cfg::decode_region(&region);
+    assert!(recs.iter().any(|&(t, _, _)| t == cfg::T_NAME));
+}

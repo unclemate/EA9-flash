@@ -46,6 +46,7 @@ pub enum CfgChange {
     SetHw(u32),
     ResetCal,
     SetExitPupil { focal: u16, value: u16 },
+    SetNames(Vec<(u16, String)>),
 }
 
 fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
@@ -116,6 +117,17 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                 entries.retain(|&(f, _)| f != focal);
                 entries.push((focal, value));
                 put_row(&mut out, cfg::SLOT_CALR, &cfg::encode_calr(&entries)?);
+            }
+            CfgChange::SetNames(ref names) => {
+                // blank every name row first so a removed name really goes,
+                // then lay down the encoded table -- the whole region is
+                // reflashed by write_params, so "erase" is just 0xFF fill
+                for slot in cfg::SLOT_NAME_BASE..cfg::SLOT_NAME_BASE + cfg::NAME_ROWS {
+                    put_row(&mut out, slot, &[0xFF; 256]);
+                }
+                for (slot, r) in cfg::encode_names(&names)? {
+                    put_row(&mut out, slot, &r);
+                }
             }
         }
     }

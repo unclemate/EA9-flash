@@ -47,3 +47,6 @@ close_while_busy: "A device operation is running -- the window cannot close now;
 err_active_cal: "A calibration sweep is active on the device -- finish or reset it on the camera before writing parameters"
 err_sidecar_drift: "The sidecar does not match this image: save the names again before flashing, or they will not apply"
 err_permission: "The adapter is present but this user may not open it -- install the udev rule (ea9up/99-ea9up.rules) and replug, or run under sudo\n"
+
+dark_mode: "Dark"
+light_mode: "Light"
