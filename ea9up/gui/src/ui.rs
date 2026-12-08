@@ -59,7 +59,6 @@ const DARK_BG: egui::Color32 = egui::Color32::from_rgb(22, 27, 34);
 const DARK_CARD: egui::Color32 = egui::Color32::from_rgb(30, 34, 41);
 const DARK_STROKE: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
 const DARK_TEXT: egui::Color32 = egui::Color32::from_rgb(201, 209, 217);
-const DARK_WEAK: egui::Color32 = egui::Color32::from_rgb(139, 148, 158);
 const LIGHT_BG: egui::Color32 = egui::Color32::from_rgb(244, 246, 248);
 const LIGHT_STROKE: egui::Color32 = egui::Color32::from_rgb(226, 230, 234);
 const LIGHT_TEXT: egui::Color32 = egui::Color32::from_rgb(51, 51, 51);
@@ -72,6 +71,22 @@ fn status_err(dark: bool) -> egui::Color32 {
     if dark { egui::Color32::from_rgb(248, 81, 73) } else { egui::Color32::from_rgb(207, 34, 46) }
 }
 
+/// Card container for a section: rounded, 12px padding, palette stroke.
+fn card<R>(ui: &mut egui::Ui, dark: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (fill, stroke) = if dark {
+        (DARK_CARD, DARK_STROKE)
+    } else {
+        (egui::Color32::WHITE, LIGHT_STROKE)
+    };
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32,stroke))
+        .rounding(8.0)
+        .inner_margin(12.0)
+        .show(ui, body)
+        .inner
+}
+
 fn visuals(dark: bool) -> egui::Visuals {
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let (bg, text) = if dark { (DARK_BG, DARK_TEXT) } else { (LIGHT_BG, LIGHT_TEXT) };
@@ -79,14 +94,14 @@ fn visuals(dark: bool) -> egui::Visuals {
     v.window_fill = bg;
     v.extreme_bg_color = if dark { DARK_CARD } else { egui::Color32::WHITE };
     v.faint_bg_color = if dark { DARK_CARD } else { LIGHT_STROKE };
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, if dark { DARK_STROKE } else { LIGHT_STROKE });
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32,if dark { DARK_STROKE } else { LIGHT_STROKE });
     v.selection.bg_fill = ACCENT;
-    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    v.selection.stroke = egui::Stroke::new(1.0_f32,egui::Color32::WHITE);
     v.override_text_color = Some(text);
     if dark {
         v.widgets.inactive.bg_fill = DARK_CARD;
         v.widgets.inactive.weak_bg_fill = DARK_CARD;
-        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, DARK_STROKE);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32,DARK_STROKE);
     }
     v
 }
@@ -111,9 +126,8 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // light theme at startup -- egui otherwise follows the system,
-        // which would land dark users in the dark with a mismatched button
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        // dark-first (mockup A); visuals(false) is the matching light theme
+        cc.egui_ctx.set_visuals(visuals(true));
         rust_i18n::set_locale("zh");
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
@@ -139,7 +153,7 @@ impl App {
             device_journal: None,
             device_names: Vec::new(),
             lang_zh: true,
-            dark: false,
+            dark: true,
         }
     }
 
@@ -410,11 +424,7 @@ impl eframe::App for App {
                         .clicked()
                     {
                         self.dark = !self.dark;
-                        ctx.set_visuals(if self.dark {
-                            egui::Visuals::dark()
-                        } else {
-                            egui::Visuals::light()
-                        });
+                        ctx.set_visuals(visuals(self.dark));
                     }
                     if ui.button(if self.lang_zh { "English" } else { "中文" }).clicked() {
                         self.lang_zh = !self.lang_zh;
@@ -426,14 +436,14 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             self.device_section(ui);
-            ui.add_space(8.0);
+            ui.add_space(16.0);
             self.flash_section(ui, ctx);
-            ui.add_space(8.0);
+            ui.add_space(16.0);
             self.params_section(ui, ctx);
             if let Some(err) = &self.last_error {
-                ui.add_space(8.0);
+                ui.add_space(16.0);
                 ui.colored_label(
-                    egui::Color32::DARK_RED,
+                    status_err(self.dark),
                     format!("{}: {}", t!("error_label"), localize_error(err)),
                 );
             }
@@ -443,16 +453,17 @@ impl eframe::App for App {
 
 impl App {
     fn device_section(&mut self, ui: &mut egui::Ui) {
-        ui.group(|ui| {
-            ui.label(egui::RichText::new(t!("device").to_uppercase()).weak());
+        let dark = self.dark;
+        card(ui, dark, |ui| {
+            ui.label(egui::RichText::new(t!("device").to_uppercase()).small().weak());
             ui.horizontal(|ui| {
                 match (self.version, &self.phase) {
                     (Some(v), _) => {
-                        ui.label(egui::RichText::new(format!("● {}", t!("connected"))).color(egui::Color32::DARK_GREEN));
+                        ui.label(egui::RichText::new(format!("● {}", t!("connected"))).color(status_ok(dark)));
                         ui.label(format!("{} {}.{}.{}", t!("firmware"), v.0, v.1, v.2));
                     }
                     (None, Phase::Idle) => {
-                        ui.label(egui::RichText::new(format!("● {}", t!("no_device"))).color(egui::Color32::RED));
+                        ui.label(egui::RichText::new(format!("● {}", t!("no_device"))).color(status_err(dark)));
                     }
                     (None, _) => {
                         ui.label(t!("busy_checking"));
@@ -472,8 +483,9 @@ impl App {
     }
 
     fn flash_section(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
-        ui.group(|ui| {
-            ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).weak());
+        let dark = self.dark;
+        card(ui, dark, |ui| {
+            ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
             ui.horizontal(|ui| {
                 let label = self
                     .image_path
@@ -495,7 +507,11 @@ impl App {
             });
             match self.phase {
                 Phase::Working if self.progress > 0.0 => {
-                    ui.add(egui::ProgressBar::new(self.progress.clamp(0.0, 1.0)).show_percentage());
+                    ui.add(
+                        egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
+                            .fill(ACCENT)
+                            .show_percentage(),
+                    );
                     ui.label(t!("flash_started"));
                 }
                 Phase::Replug => {
@@ -507,8 +523,9 @@ impl App {
     }
 
     fn params_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.group(|ui| {
-            ui.label(egui::RichText::new(t!("params_section").to_uppercase()).weak());
+        let dark = self.dark;
+        card(ui, dark, |ui| {
+            ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
             if let Some(i) = self.device_lens {
                 ui.label(t!("current_preset", stop = STOPS[i as usize]));
             }
@@ -576,7 +593,7 @@ impl App {
                 }
                 let flash_clicked = ui.add_enabled(
                     !locked && self.image_path.is_some(),
-                    egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()),
+                    egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
                 );
                 if flash_clicked.clicked() {
                     // one button: flash the image, then write the table's
