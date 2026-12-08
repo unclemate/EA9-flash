@@ -568,8 +568,9 @@ impl App {
                 .max_scroll_height(table_h)
                 .column(egui_extras::Column::auto())
                 .column(egui_extras::Column::auto().clip(true))
-                // name column stretches so the table spans the card width
-                .column(egui_extras::Column::remainder().clip(true))
+                // generous but fixed -- a stretching column pushes the exit
+                // pupil column to the far edge of the card
+                .column(egui_extras::Column::auto().clip(true))
                 .column(egui_extras::Column::auto())
                 .header(22.0_f32, |mut h| {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
@@ -593,8 +594,8 @@ impl App {
                             r.col(|ui| {
                                 ui.add_enabled(
                                     !locked,
-                                    // no width cap: the remainder column stretches
-                                    egui::TextEdit::singleline(&mut row.name),
+                                    egui::TextEdit::singleline(&mut row.name)
+                                        .desired_width(420.0_f32),
                                 );
                             });
                             r.col(|ui| {
