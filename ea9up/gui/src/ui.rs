@@ -428,6 +428,9 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.try_msg();
+        // the About button and the About window live in different closures;
+        // this flag carries "the click that opened it" between them
+        let mut about_just_opened = false;
         if !matches!(self.phase, Phase::Idle) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -448,9 +451,13 @@ impl eframe::App for App {
                         self.lang_zh = !self.lang_zh;
                         rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
                     }
+                    let mut just_opened = false;
                     if ui.button(t!("about")).clicked() {
                         self.show_about = !self.show_about;
+                        // the same click must not count as an outside click
+                        just_opened = self.show_about;
                     }
+                    about_just_opened = just_opened;
                 });
             });
         });
@@ -472,7 +479,7 @@ impl eframe::App for App {
             let outside = win
                 .map(|w| pos.map(|p| w.response.rect.contains(p)) != Some(true))
                 .unwrap_or(false);
-            if clicked && outside {
+            if clicked && outside && !about_just_opened {
                 self.show_about = false;
             }
         }
