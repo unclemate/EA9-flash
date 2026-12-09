@@ -9,9 +9,24 @@ pub struct HidTransport {
     dev: HidDevice,
 }
 
+/// One shared hidapi context: `HidApi::new()` enumerates every HID device
+/// (each hidraw node gets opened to read strings), which makes each scan
+/// slower the more HID devices the system has.  A cached instance plus a
+/// VID:PID-filtered `add_devices` re-enumeration mirrors the win_updater's
+/// SetupAPI approach and keeps repeated scans fast.
+fn api() -> Result<std::sync::MutexGuard<'static, hidapi::HidApi>> {
+    static API: std::sync::OnceLock<std::sync::Mutex<hidapi::HidApi>> = std::sync::OnceLock::new();
+    let mutex = API.get_or_init(|| {
+        std::sync::Mutex::new(hidapi::HidApi::new().expect("hidapi init"))
+    });
+    mutex.lock().map_err(|_| Error::Protocol("HID: api lock poisoned".into()))
+}
+
 /// Open the (exactly one) adapter by VID/PID.  Errors name the remedy.
 pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
-    let api = hidapi::HidApi::new().map_err(hid_err)?;
+    let mut api = api()?;
+    let _ = api.reset_devices(); // clear stale entries from previous scans
+    api.add_devices(vid, pid).map_err(hid_err)?;
     let mut found = Vec::new();
     for d in api.device_list() {
         if d.vendor_id() == vid && d.product_id() == pid {
@@ -28,7 +43,9 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
     // open the enumerated PATH, not vid/pid again: on Windows one physical
     // device can list several HID collections, so a vid/pid re-open would
     // race whichever entry hidapi picks first
-    let dev = api.open_path(std::ffi::CString::new(found[0].clone()).unwrap().as_c_str()).map_err(classify_open_err)?;
+    let dev = api
+        .open_path(std::ffi::CString::new(found[0].clone()).unwrap().as_c_str())
+        .map_err(classify_open_err)?;
     Ok(HidTransport { dev })
 }
 
