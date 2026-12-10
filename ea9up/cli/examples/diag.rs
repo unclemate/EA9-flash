@@ -5,9 +5,11 @@ fn main() {
         Ok(v) => println!("check: firmware {}.{}.{}", v.0, v.1, v.2),
         Err(e) => println!("check: {e:?}"),
     }
-    for slot in 1u32..=5 {
-        let a = 0x1C000 + slot * 256;
-        let d = p.dump(a, 16).map(|d| d[..16].iter().map(|&b| format!("{b:02x}")).collect::<String>());
+    let d = p.dump(0x5000, 16).map(|d| d[..16].iter().map(|&b| format!("{b:02x}")).collect::<String>());
+    println!("0x5000: {d:?}");
+    for (slot, len) in [(1usize, 16usize), (5, 32), (6, 32), (15, 64)] {
+        let a: u32 = 0x1C000 + (slot as u32) * 256;
+        let d = p.dump(a, len).map(|d| d[..len].iter().map(|&b| format!("{b:02x}")).collect::<String>());
         println!("{slot}: {d:?}");
     }
 }

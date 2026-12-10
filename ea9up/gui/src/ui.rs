@@ -146,6 +146,7 @@ pub struct App {
     progress: f32,
     /// last flash verified -- keeps the bar pinned at 100% until the next one
     flash_ok: bool,
+    scale_help: bool,
     last_error: Option<String>,
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
@@ -189,6 +190,7 @@ impl App {
             version: None,
             progress: 0.0,
             flash_ok: false,
+            scale_help: false,
             last_error: None,
             rows,
             sidecar_path: None,
@@ -485,6 +487,11 @@ fn do_write(
             .into_iter()
             .map(|(t, v, _)| (t, v))
             .collect();
+        // CRITICAL: START+stream must run on a freshly opened handle --
+        // any READ on the handle before START desyncs the stream and
+        // garbage lands in flash (observed 2026-12-10)
+        drop(p);
+        let mut p = open()?;
         pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
     }
     let _ = tx.send(Msg::ReplugWait);
@@ -743,6 +750,23 @@ impl App {
                 _ => {}
             }
         });
+        if self.scale_help {
+            let win = egui::Window::new(t!("col_scale"))
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(_ctx.screen_rect().center())
+                .show(_ctx, |ui| {
+                    ui.label(t!("scale_help"));
+                });
+            // click anywhere outside the popup closes it
+            if let Some(r) = win {
+                let (pos, clicked) = _ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
+                if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
+                    self.scale_help = false;
+                }
+            }
+        }
     }
 
     fn params_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -772,7 +796,14 @@ impl App {
                     h.col(|ui| { ui.strong(t!("col_focal")); });
                     h.col(|ui| { ui.strong(t!("col_name")); });
                     h.col(|ui| { ui.strong(t!("col_xpd")); });
-                    h.col(|ui| { ui.strong(t!("col_scale")); });
+                    h.col(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(t!("col_scale"));
+                            if ui.small_button("?").clicked() {
+                                self.scale_help = !self.scale_help;
+                            }
+                        });
+                    });
                 })
                 .body(|mut body| {
                     for (i, row) in self.rows.iter_mut().enumerate() {

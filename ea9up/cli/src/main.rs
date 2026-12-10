@@ -233,20 +233,13 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     let mut p = open_device()?;
     let mut st = if fresh {
         // the big app-region dump wedges the device into fabricated-reply
-        // mode, and the cfg may be poisoned anyway -- skip both: version
-        // from CHECK, cfg from a short dump, app assumed = the image
+        // mode, and the cfg may be poisoned anyway -- --fresh needs neither:
+        // version from CHECK, cfg built from scratch, app = the image
         let version = p.check()?;
-        let cfg = pipeline::dump_cfg(&mut p)?;
-        pipeline::DeviceState { version, app: padded_app(&app), cfg }
+        pipeline::DeviceState { version, app: padded_app(&app), cfg: [0xFF; 4096] }
     } else {
         pipeline::read_device(&mut p)?
     };
-    // --fresh builds the cfg region from scratch instead of carrying the
-    // device's read-back verbatim; the firmware re-homes at boot when the
-    // HOME row is absent (main.c:883)
-    if fresh {
-        st.cfg = [0xFF; 4096];
-    }
     // a --name flag edits one entry of the device's existing table (an
     // empty name removes) -- it never rewrites the whole table
     if let Some(pos) = changes.iter().position(|c| matches!(c, CfgChange::SetNames(_))) {
@@ -277,6 +270,11 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     }
     let new_cfg = pipeline::apply_changes(&st, &changes)?;
     let expected = expected_records(&changes, &st)?;
+    // CRITICAL: START+stream must run on a freshly opened handle.  Any
+    // READ on the handle before START (check, cfg dump) desyncs the
+    // stream and garbage lands in flash (observed 2026-12-10)
+    drop(p);
+    let mut p = open_device()?;
     pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
     drop(p);
     println!("flashed -- unplug and replug the adapter; waiting (up to 2 min)...");
