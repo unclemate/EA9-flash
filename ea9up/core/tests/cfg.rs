@@ -171,3 +171,35 @@ fn names_roundtrip_through_a_region() {
     let recs = cfg::decode_region(&region);
     assert!(recs.iter().any(|&(t, _, _)| t == cfg::T_NAME));
 }
+
+#[test]
+fn scales_roundtrip_through_a_region() {
+    let entries: Vec<(u16, u16)> = FOCALS.iter().step_by(9).map(|&f| (f, f as u16 + 7)).collect();
+    let mut region = [0xFF; cfg::REGION_BYTES];
+    region[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&cfg::encode_scales(&entries).unwrap());
+    assert_eq!(cfg::decode_scales(&region), entries);
+    // the row verifies as a raw record -- a bad scale write cannot escape
+    assert!(cfg::decode_region(&region).iter().any(|&(t, _, _)| t == cfg::T_SCALE));
+
+    // an all-zero write is a blank row -- a cleared scale really clears
+    let mut cleared = region;
+    cleared[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&cfg::encode_scales(&[]).unwrap());
+    assert!(cfg::decode_scales(&cleared).is_empty());
+
+    // all 27 focals fit in the one row
+    let all: Vec<(u16, u16)> = FOCALS.iter().enumerate().map(|(i, &f)| (f, i as u16 + 1)).collect();
+    let row = cfg::encode_scales(&all).unwrap();
+    assert_eq!(row[4], FOCALS[0] as u8, "first focal lands at word 1");
+    let mut region2 = [0xFF; cfg::REGION_BYTES];
+    region2[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&row);
+    assert_eq!(cfg::decode_scales(&region2).len(), FOCALS.len());
+
+    // limits fail loud: an unknown focal is refused
+    assert!(cfg::encode_scales(&[(1234, 21)]).is_err());
+}

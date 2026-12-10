@@ -36,6 +36,7 @@ fn usage() -> ! {
          \x20 read-params                    show the device's parameters\n\
          \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
          \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <focal>:<value>\n\
+         \x20            --name <focal>:<name>  --scale <focal>:<value> (0 clears)\n\
          \x20 names <image> [--set <idx>=<name>]...  edit the sidecar's lens names"
     );
     exit(2);
@@ -140,7 +141,14 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
     progress_printer(&mut p);
     p.start(version)?;
-    p.stream(&patched)?;
+    // stream the whole app span padded with 0xFF: the erase follows the
+    // written bytes, so an unpadded image would leave the previous bigger
+    // build's tail behind -- exactly what `verify` then rejects
+    p.stream(&{
+        let mut v = patched.clone();
+        v.resize(APP_BYTES as usize, 0xFF);
+        v
+    })?;
     println!("\n done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
     Ok(())
 }
@@ -195,6 +203,13 @@ fn cmd_read_params() -> Result<()> {
             println!("  {focal:>4} mm -> {name}");
         }
     }
+    let scales = ea9up_core::cfg::decode_scales(&st.cfg);
+    if !scales.is_empty() {
+        println!("defocus scales (host table):");
+        for (focal, scale) in scales {
+            println!("  {focal:>4} mm -> {scale}");
+        }
+    }
     Ok(())
 }
 
@@ -202,10 +217,12 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     let image_path = args
         .first()
         .ok_or_else(|| Error::Refused("write-params needs an image path".into()))?;
+    let fresh = args.iter().any(|a| a == "--fresh");
+    let args: Vec<String> = args.iter().filter(|a| a.as_str() != "--fresh").cloned().collect();
     let mut changes = parse_changes(&args[1..])?;
     if changes.is_empty() {
         return Err(Error::Refused(
-            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil/--name)"
+            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil/--name/--scale)"
                 .into(),
         ));
     }
@@ -214,7 +231,22 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
 
     // Pass 1: read, merge, save the bundle, flash.
     let mut p = open_device()?;
-    let st = pipeline::read_device(&mut p)?;
+    let mut st = if fresh {
+        // the big app-region dump wedges the device into fabricated-reply
+        // mode, and the cfg may be poisoned anyway -- skip both: version
+        // from CHECK, cfg from a short dump, app assumed = the image
+        let version = p.check()?;
+        let cfg = pipeline::dump_cfg(&mut p)?;
+        pipeline::DeviceState { version, app: padded_app(&app), cfg }
+    } else {
+        pipeline::read_device(&mut p)?
+    };
+    // --fresh builds the cfg region from scratch instead of carrying the
+    // device's read-back verbatim; the firmware re-homes at boot when the
+    // HOME row is absent (main.c:883)
+    if fresh {
+        st.cfg = [0xFF; 4096];
+    }
     // a --name flag edits one entry of the device's existing table (an
     // empty name removes) -- it never rewrites the whole table
     if let Some(pos) = changes.iter().position(|c| matches!(c, CfgChange::SetNames(_))) {
@@ -227,6 +259,20 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
                 }
             }
             changes[pos] = CfgChange::SetNames(merged);
+        }
+    }
+    // a --scale flag edits one entry of the device's existing scale table
+    // the same way -- a 0 value removes
+    if let Some(pos) = changes.iter().position(|c| matches!(c, CfgChange::SetScales(_))) {
+        if let Some(CfgChange::SetScales(n)) = changes.get(pos) {
+            let mut merged = ea9up_core::cfg::decode_scales(&st.cfg);
+            for (f, scale) in n {
+                merged.retain(|(f2, _)| f2 != f);
+                if *scale != 0 {
+                    merged.push((*f, *scale));
+                }
+            }
+            changes[pos] = CfgChange::SetScales(merged);
         }
     }
     let new_cfg = pipeline::apply_changes(&st, &changes)?;
@@ -302,6 +348,7 @@ fn bundle_dir() -> Result<PathBuf> {
 fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
     let mut out = Vec::new();
     let mut names: Vec<(u16, String)> = Vec::new();
+    let mut scales: Vec<(u16, u16)> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -340,11 +387,25 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
                         .map_err(|_| Error::Refused(format!("bad value {val:?}")))?,
                 });
             }
+            "--scale" => {
+                let v = value(args, &mut i, "--scale")?;
+                let (f, val) = v.split_once(':').ok_or_else(|| {
+                    Error::Refused("--scale needs <focal>:<value>, e.g. 35:21 (0 clears)".into())
+                })?;
+                scales.push((
+                    f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
+                    val.parse().map_err(|_| Error::Refused(format!("bad value {val:?}")))?,
+                ));
+            }
             other => return Err(Error::Refused(format!("unknown change {other:?}"))),
         }
+        i += 1;
     }
     if !names.is_empty() {
         out.push(CfgChange::SetNames(names));
+    }
+    if !scales.is_empty() {
+        out.push(CfgChange::SetScales(scales));
     }
     Ok(out)
 }

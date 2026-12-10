@@ -36,13 +36,14 @@ fn scripted_device(app: &[u8], cfg_region: &[u8; 4096]) -> MockTransport {
 fn scripted_flash(app: &[u8], cfg_region: &[u8; 4096], mock: &mut MockTransport) {
     let mut full_app = app.to_vec();
     full_app.resize(APP_BYTES, 0);
-    for page in full_app.chunks(PAGE) {
-        let mut r = [0u8; 64];
+    // read order is cfg first, then the app dump (see read_device)
+    for page in cfg_region.chunks(PAGE) {
+        let mut r = [0xFF; 64];
         r[..page.len()].copy_from_slice(page);
         mock.push_reply(r);
     }
-    for page in cfg_region.chunks(PAGE) {
-        let mut r = [0xFF; 64];
+    for page in full_app.chunks(PAGE) {
+        let mut r = [0u8; 64];
         r[..page.len()].copy_from_slice(page);
         mock.push_reply(r);
     }

@@ -34,7 +34,7 @@ pub enum Command {
 }
 
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -53,6 +53,7 @@ pub struct RowEdit {
     user_focal: String,
     name: String,
     xpd: String,
+    scale: String,
 }
 
 enum Phase {
@@ -153,6 +154,7 @@ pub struct App {
     device_lens: Option<u8>,
     device_journal: Option<Vec<(u16, u16)>>,
     device_names: Vec<(u16, String)>,
+    device_scales: Vec<(u16, u16)>,
     lang_zh: bool,
     dark: bool,
     show_about: bool,
@@ -177,7 +179,7 @@ impl App {
         std::thread::spawn(move || worker(cmd_rx, worker_tx));
         let rows = FOCALS
             .iter()
-            .map(|f| RowEdit { user_focal: f.to_string(), name: String::new(), xpd: String::new() })
+            .map(|f| RowEdit { user_focal: f.to_string(), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
         let _ = cc;
         App {
@@ -195,6 +197,7 @@ impl App {
             device_lens: None,
             device_journal: None,
             device_names: Vec::new(),
+            device_scales: Vec::new(),
             lang_zh: true,
             dark: true,
             show_about: false,
@@ -210,7 +213,7 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, journal, names } => {
+                Msg::Params { version, lens, journal, names, scales } => {
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
@@ -231,7 +234,18 @@ impl App {
                             self.rows[i].name = n.clone();
                         }
                     }
+                    // the scale column seeds the same blank-cells-only way
+                    for (i, row) in self.rows.iter_mut().enumerate() {
+                        if row.scale.trim().is_empty() {
+                            row.scale = scales
+                                .iter()
+                                .find(|&&(f, _)| f == FOCALS[i])
+                                .map(|&(_, s)| s.to_string())
+                                .unwrap_or_default();
+                        }
+                    }
                     self.device_names = names;
+                    self.device_scales = scales;
                     self.device_journal = journal;
                     self.phase = Phase::Idle;
                 }
@@ -257,19 +271,21 @@ impl App {
                     self.phase = Phase::Flashed;
                 }
                 Msg::VerifiedOk { version } => {
-                    self.version = Some(version);
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                     self.flash_ok = true;
                     self.progress = 1.0;
                     self.phase = Phase::Idle;
                     self.last_error = None;
                 }
                 Msg::WriteDone { version } => {
-                    self.version = Some(version);
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                     self.phase = Phase::Idle;
                     self.last_error = None;
                 }
                 Msg::Connected { version } => {
-                    self.version = Some(version);
+                    // a boot-transient check can answer 0.0.0 -- never latch
+                    // it, or the poll drops to Ping and the table never loads
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                 }
                 Msg::Failed(e) => {
                     self.phase = Phase::Idle;
@@ -331,7 +347,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                         Ok(cfg)
                     };
                     match p.check().and_then(|v| Ok((v, cfg_of(&mut p)?))) {
-                    Ok((version, cfg)) => {
+                    Ok((version, cfg)) if version != (0, 0, 0) => {
                         let _ = tx.send(Msg::Params {
                             version,
                             lens: ea9up_core::cfg::decode_region(&cfg)
@@ -349,8 +365,12 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                     _ => None,
                                 }),
                             names: ea9up_core::cfg::decode_names(&cfg),
+                            scales: ea9up_core::cfg::decode_scales(&cfg),
                         });
                     }
+                    // the boot window answers a canned 0.0.0 CHECK -- say
+                    // nothing and let the next poll retry
+                    Ok(_) => {}
                     Err(e) => report(&tx, &e),
                     }
                 }
@@ -432,9 +452,7 @@ fn do_flash(
     p.stream(&patched)?;
     drop(p);
     let _ = tx.send(Msg::FlashDone);
-    let mut p2 = wait_replug(open)?;
-    pipeline::verify_stream(&mut p2, &patched)?;
-    let version = p2.check()?;
+    let version = verify_after_replug(open, &|p| pipeline::verify_stream(p, &patched))?;
     pump.join().ok();
     let _ = tx.send(Msg::VerifiedOk { version });
     Ok(())
@@ -452,7 +470,16 @@ fn do_write(
     let expected: Vec<(u32, CfgValue)>;
     {
         let mut p = open()?;
-        let st = pipeline::read_device(&mut p)?;
+        // Safe read: the big app-region dump of read_device wedges the
+        // device into fabricated-reply mode; version from CHECK, cfg from a
+        // short dump, app assumed = the image just flashed (the GUI write
+        // always follows do_flash of this same image)
+        let version = p.check()?;
+        let st = pipeline::DeviceState {
+            version,
+            app: padded(&app),
+            cfg: pipeline::dump_cfg(&mut p)?,
+        };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
         expected = ea9up_core::cfg::decode_region(&new_cfg)
             .into_iter()
@@ -461,11 +488,34 @@ fn do_write(
         pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
     }
     let _ = tx.send(Msg::ReplugWait);
-    let mut p2 = wait_replug(open)?;
-    pipeline::verify_write(&mut p2, &padded(&app), &expected, true)?;
-    let version = p2.check()?;
+    let version = verify_after_replug(open, &|p| {
+        pipeline::verify_write(p, &padded(&app), &expected, true)
+    })?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
+}
+
+/// After replug the adapter may enumerate before its app firmware is ready
+/// to answer (slowest on Windows); one failed verify then is not a bad
+/// flash.  Retry Timeouts, reopening each time to resync the reply stream.
+fn verify_after_replug(
+    open: &OpenFn,
+    verify: &dyn Fn(&mut BootProto<transport_hid::HidTransport>) -> Result<()>,
+) -> Result<(u8, u8, u8)> {
+    let mut p = wait_replug(open)?;
+    let mut last = Error::Timeout;
+    for _ in 0..5 {
+        match verify(&mut p).and_then(|_| p.check()) {
+            Ok(v) => return Ok(v),
+            Err(e @ Error::Timeout) => last = e,
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        if let Ok(np) = open() {
+            p = np;
+        }
+    }
+    Err(last)
 }
 
 fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> {
@@ -679,7 +729,7 @@ impl App {
                     if matches!(self.phase, Phase::Replug) {
                         ui.label(t!("replug_wait"));
                     } else if matches!(self.phase, Phase::Flashed) {
-                        ui.label(t!("flash_done"));
+                        ui.label(t!("flash_replug"));
                     } else if self.progress > 0.0 {
                         ui.label(t!("flash_started"));
                     }
@@ -716,11 +766,13 @@ impl App {
                 // pupil column to the far edge of the card
                 .column(egui_extras::Column::auto().clip(true))
                 .column(egui_extras::Column::auto())
+                .column(egui_extras::Column::auto())
                 .header(22.0_f32, |mut h| {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
                     h.col(|ui| { ui.strong(t!("col_focal")); });
                     h.col(|ui| { ui.strong(t!("col_name")); });
                     h.col(|ui| { ui.strong(t!("col_xpd")); });
+                    h.col(|ui| { ui.strong(t!("col_scale")); });
                 })
                 .body(|mut body| {
                     for (i, row) in self.rows.iter_mut().enumerate() {
@@ -746,6 +798,13 @@ impl App {
                                 ui.add_enabled(
                                     !locked,
                                     egui::TextEdit::singleline(&mut row.xpd)
+                                        .desired_width(70.0),
+                                );
+                            });
+                            r.col(|ui| {
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.scale)
                                         .desired_width(70.0),
                                 );
                             });
@@ -863,6 +922,32 @@ impl App {
             .collect();
         if names != self.device_names {
             changes.push(CfgChange::SetNames(names));
+        }
+        // the scale row only goes down when it differs from the device's --
+        // blank cells mean "use the firmware's compiled-in table" (scale 0)
+        let scales: Vec<(u16, u16)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let s = r.scale.trim();
+                if s.is_empty() {
+                    return Ok((FOCALS[i], 0));
+                }
+                s.parse::<u16>()
+                    .map(|v| (FOCALS[i], v))
+                    .map_err(|_| format!("{} ({})", t!("scale_invalid"), STOPS[i]))
+            })
+            .collect::<std::result::Result<_, _>>()?;
+        // compare keyed on focal -- the device row's storage order is the
+        // CLI's merge order, not FOCALS order, so compare order-insensitively
+        let key = |mut v: Vec<(u16, u16)>| {
+            v.sort_unstable();
+            v
+        };
+        let live = || scales.iter().copied().filter(|&(_, s)| s != 0).collect::<Vec<_>>();
+        if key(live()) != key(self.device_scales.clone()) {
+            changes.push(CfgChange::SetScales(scales));
         }
         for (i, row) in self.rows.iter().enumerate() {
             let user_focal = row.user_focal.trim().parse::<u16>().ok();

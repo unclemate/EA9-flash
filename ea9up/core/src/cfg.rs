@@ -22,6 +22,7 @@ pub const T_HW: u32 = fourcc(b'H', b'W', b'V', b'2');
 pub const T_CAL: u32 = fourcc(b'C', b'A', b'L', b'2');
 pub const T_CALRES: u32 = fourcc(b'C', b'A', b'L', b'R');
 pub const T_NAME: u32 = fourcc(b'N', b'A', b'M', b'2');
+pub const T_SCALE: u32 = fourcc(b'D', b'F', b'S', b'2');
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CfgValue {
@@ -74,6 +75,12 @@ pub fn decode_journal_row(row: &[u8; ROW_BYTES]) -> CfgValue {
         if focal == u32::MAX {
             break;
         }
+        // focal 0 is never a real entry (FOCALS start at 14): it is what a
+        // zeroed-out row reads as, and entries of zeros must not count
+        // toward the journal or block a rewrite
+        if focal == 0 {
+            break;
+        }
         if value != u32::MAX {
             entries.push((focal as u16, value as u16));
         }
@@ -97,6 +104,11 @@ pub const SLOT_CALR: usize = 5;
 /// append journal -- the whole region is rewritten by write_params anyway.
 pub const SLOT_NAME_BASE: usize = 6;
 pub const NAME_ROWS: usize = 9;
+/// The host's per-focal one-shot defocus scales: row 15, `[DFS2,
+/// {focal u32, scale u32} ...]` -- 27 entries fit in one row.  The
+/// firmware only reads it (cfg.c cfg_scale_get); a scale of 0, an absent
+/// entry or a blank row all mean "use the compiled-in scale table".
+pub const SLOT_SCALE: usize = 15;
 const NAME_ENTRIES_PER_ROW: usize = 3;
 const NAME_ENTRY_WORDS: usize = 17; // focal word + 64 name bytes
 pub const NAME_MAX: usize = (NAME_ENTRY_WORDS - 1) * 4 - 1; // 63, room for NUL
@@ -167,6 +179,53 @@ pub fn encode_names(entries: &[(u16, String)]) -> Result<Vec<(usize, [u8; ROW_BY
         .collect())
 }
 
+/// Scan the scale row: (focal, scale) pairs, scales of 0 dropped -- they
+/// mean "default", so the reader never sees them.
+pub fn decode_scales(region: &[u8; REGION_BYTES]) -> Vec<(u16, u16)> {
+    let mut row = [0xFF; ROW_BYTES];
+    row.copy_from_slice(&region[SLOT_SCALE * ROW_BYTES..(SLOT_SCALE + 1) * ROW_BYTES]);
+    if word(&row, 0) != T_SCALE {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut w = 1;
+    while w + 2 <= ROW_WORDS {
+        let focal = word(&row, w);
+        let scale = word(&row, w + 1);
+        if focal == u32::MAX {
+            break;
+        }
+        if scale != u32::MAX && scale != 0 {
+            out.push((focal as u16, scale as u16));
+        }
+        w += 2;
+    }
+    out
+}
+
+/// Encode the scale row for `entries` (focal must be a table focal;
+/// no entries -- or every scale 0 -- come back as a blank row, so a
+/// cleared scale really clears).
+pub fn encode_scales(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
+    for &(focal, _) in entries {
+        if !FOCALS.contains(&focal) {
+            return Err(Error::Refused(format!(
+                "focal {focal} is not a lens-table focal"
+            )));
+        }
+    }
+    let mut row = [0xFF; ROW_BYTES];
+    if entries.iter().any(|&(_, s)| s != 0) {
+        row[0..4].copy_from_slice(&T_SCALE.to_le_bytes());
+        for (i, &(focal, scale)) in entries.iter().enumerate() {
+            let base = (1 + i * 2) * 4;
+            row[base..base + 4].copy_from_slice(&(focal as u32).to_le_bytes());
+            row[base + 4..base + 8].copy_from_slice(&(scale as u32).to_le_bytes());
+        }
+    }
+    Ok(row)
+}
+
 pub fn decode_region(region: &[u8; REGION_BYTES]) -> Vec<(u32, CfgValue, usize)> {
     let mut out = Vec::new();
     for slot in 0..16 {
@@ -185,6 +244,13 @@ pub fn decode_region(region: &[u8; REGION_BYTES]) -> Vec<(u32, CfgValue, usize)>
         // bytes rather than pretending they are single-value records
         if slot >= SLOT_NAME_BASE && slot < SLOT_NAME_BASE + NAME_ROWS && word(&row, 0) == T_NAME {
             out.push((T_NAME, CfgValue::Raw(row.to_vec()), slot));
+            continue;
+        }
+        // the scale row carries {focal, scale} pairs -- verify it by raw
+        // bytes; decode_row would usually reject it (word 1 != word 2) and
+        // a scale write would then escape verification entirely
+        if slot == SLOT_SCALE && word(&row, 0) == T_SCALE {
+            out.push((T_SCALE, CfgValue::Raw(row.to_vec()), slot));
             continue;
         }
         if let Some((t, v)) = decode_row(&row) {

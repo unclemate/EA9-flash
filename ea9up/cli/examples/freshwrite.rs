@@ -1,0 +1,36 @@
+//! One-shot repair: write a from-scratch cfg region (journal + DFS2 only)
+/// without dumping the app region (the ~92KB dump wedges the device).
+fn main() {
+    let app = std::fs::read("/home/changh/Projects/E-mount-impl-on-Techart-EA9/build/ea9-rebuild-release.bin").expect("app image");
+    let version = {
+        let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("open");
+        let mut p = ea9up_core::bootproto::BootProto::new(dev);
+        p.check().expect("check")
+    };
+    println!("firmware {}.{}.{}", version.0, version.1, version.2);
+
+    let mut cfg = [0xFFu8; 4096];
+    let lens = ea9up_core::cfg::encode_row_u32(ea9up_core::cfg::T_LENS, 11);
+    cfg[1 * 256..2 * 256].copy_from_slice(&lens);
+    let journal = ea9up_core::cfg::encode_calr(&[(35, 650)]).expect("journal");
+    cfg[5 * 256..6 * 256].copy_from_slice(&journal);
+    let scales = ea9up_core::cfg::encode_scales(&[(35, 10)]).expect("scales");
+    cfg[15 * 256..16 * 256].copy_from_slice(&scales);
+
+    let app_bytes = (ea9up_core::consts::CFG_BASE - ea9up_core::consts::APP_BASE) as usize;
+    let mut image = app.clone();
+    image.resize(app_bytes, 0xFF);
+    image.extend_from_slice(&cfg);
+
+    // recovery bundle before the first START byte
+    let mut bundle = app;
+    bundle.extend_from_slice(&cfg);
+    std::fs::write("/tmp/recovery.bin", &bundle).expect("bundle");
+
+    let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("reopen");
+    let mut p = ea9up_core::bootproto::BootProto::new(dev);
+    p.set_progress(Some(Box::new(|f| eprint!("\r{:>3.0}%", (f * 100.0).clamp(0.0, 100.0)))));
+    p.start(version).expect("start");
+    p.stream(&image).expect("stream");
+    println!("\nflashed -- unplug and replug the adapter");
+}

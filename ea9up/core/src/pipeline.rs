@@ -32,11 +32,22 @@ pub struct DeviceState {
     pub cfg: [u8; 4096],
 }
 
-pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
-    let version = proto.check()?;
-    let app = proto.dump(APP_BASE, APP_BYTES)?;
+/// Dump the cfg region.  A wedged device can answer with fabricated
+/// boot-protocol frames -- callers must not carry such a dump verbatim back
+/// to flash (see the CLI's --fresh); there is no in-band way to detect it.
+pub fn dump_cfg<T: Transport>(proto: &mut BootProto<T>) -> Result<[u8; 4096]> {
     let mut cfg = [0xFF; 4096];
     cfg.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    Ok(cfg)
+}
+
+pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
+    let version = proto.check()?;
+    // cfg BEFORE the multi-second app dump: a large dump read leaves the
+    // HID reply stream desynced and the cfg region then reads as stale
+    // echo frames
+    let cfg = dump_cfg(proto)?;
+    let app = proto.dump(APP_BASE, APP_BYTES)?;
     Ok(DeviceState { version, app, cfg })
 }
 
@@ -47,6 +58,7 @@ pub enum CfgChange {
     ResetCal,
     SetExitPupil { focal: u16, value: u16 },
     SetNames(Vec<(u16, String)>),
+    SetScales(Vec<(u16, u16)>),
 }
 
 fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
@@ -129,6 +141,11 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                     put_row(&mut out, slot, &r);
                 }
             }
+            CfgChange::SetScales(ref scales) => {
+                // the whole region is reflashed by write_params, so a
+                // blank row really clears every scale
+                put_row(&mut out, cfg::SLOT_SCALE, &cfg::encode_scales(scales)?);
+            }
         }
     }
     Ok(out)
@@ -194,9 +211,10 @@ pub fn verify_write<T: Transport>(
     expected_cfg_records: &[(u32, CfgValue)],
     _debug_image: bool,
 ) -> Result<()> {
-    let app = proto.dump(APP_BASE, APP_BYTES)?;
+    // cfg BEFORE the app dump, for the same desync reason as read_device
     let mut cfg_back = [0xFF; 4096];
     cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    let app = proto.dump(APP_BASE, expected_app.len())?;
 
     // Compare strictly first; differences confined to the LOG window are
     // then tolerated (the debug image writes its trail there after boot).

@@ -25,7 +25,7 @@ fn main() {
     };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([374.0_f32, 640.0_f32])
+            .with_inner_size([474.0_f32, 640.0_f32])
             .with_resizable(false)
             .with_title(rust_i18n::t!("app_title").to_string())
             .with_icon(std::sync::Arc::new(icon)),
