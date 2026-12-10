@@ -14,7 +14,7 @@ use ea9up_core::transport_hid;
 use rust_i18n::t;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const STOPS: [&str; 27] = [
     "f/1.4", "f/1.6", "f/1.8", "f/2.0", "f/2.2", "f/2.5", "f/2.8", "f/3.2",
@@ -25,6 +25,9 @@ const STOPS: [&str; 27] = [
 
 pub enum Command {
     Rescan,
+    /// Presence check while connected: version only, no cfg dump -- must
+    /// not clobber a table the user is editing.
+    Ping,
     /// Flash the image, then write the table's names/exit pupils to the
     /// device -- one button, two verified passes.
     FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange> },
@@ -36,7 +39,12 @@ pub enum Msg {
     MultipleDevices,
     Progress(f32),
     ReplugWait,
-    VerifiedOk,
+    FlashDone,
+    VerifiedOk { version: (u8, u8, u8) },
+    /// Write-params pass verified -- no flash bar to pin at 100%.
+    WriteDone { version: (u8, u8, u8) },
+    /// Connected, version refreshed -- no table data, so nothing to clobber.
+    Connected { version: (u8, u8, u8) },
     Failed(String),
     Busy,
 }
@@ -51,6 +59,7 @@ enum Phase {
     Idle,
     Working,
     Replug,
+    Flashed,
 }
 
 /// Mockup A palette (docs/superpowers/specs/2026-12-08-ui-restyle-design.md)
@@ -134,6 +143,8 @@ pub struct App {
     phase: Phase,
     version: Option<(u8, u8, u8)>,
     progress: f32,
+    /// last flash verified -- keeps the bar pinned at 100% until the next one
+    flash_ok: bool,
     last_error: Option<String>,
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
@@ -146,6 +157,9 @@ pub struct App {
     dark: bool,
     show_about: bool,
     logo_tex: Option<egui::TextureHandle>,
+    /// next auto-rescan deadline: while idle and no device, poll once a
+    /// second so plugging the EA9 fills the table without a manual rescan
+    poll_at: Instant,
 }
 
 impl App {
@@ -172,6 +186,7 @@ impl App {
             phase: Phase::Idle,
             version: None,
             progress: 0.0,
+            flash_ok: false,
             last_error: None,
             rows,
             sidecar_path: None,
@@ -184,6 +199,7 @@ impl App {
             dark: true,
             show_about: false,
             logo_tex: None,
+            poll_at: Instant::now(),
         }
     }
 
@@ -198,14 +214,16 @@ impl App {
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
-                    // device has no calibration for stay blank.  Device
-                    // names win too; a focal the device has no name for
-                    // keeps whatever the sidecar/image provided.
+                    // device has no calibration for stay blank.  Only blank
+                    // cells are seeded -- a Params arriving while the user is
+                    // typing (queued rescans, a replug) must not erase input.
                     if let Some(j) = &journal {
                         for (i, row) in self.rows.iter_mut().enumerate() {
-                            row.xpd = ea9up_core::cfg::journal_get(j, FOCALS[i])
-                                .map(|v| v.to_string())
-                                .unwrap_or_default();
+                            if row.xpd.trim().is_empty() {
+                                row.xpd = ea9up_core::cfg::journal_get(j, FOCALS[i])
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_default();
+                            }
                         }
                     }
                     for (f, n) in &names {
@@ -234,9 +252,24 @@ impl App {
                     self.progress = 0.0;
                     self.phase = Phase::Replug;
                 }
-                Msg::VerifiedOk => {
+                Msg::FlashDone => {
+                    self.progress = 0.0;
+                    self.phase = Phase::Flashed;
+                }
+                Msg::VerifiedOk { version } => {
+                    self.version = Some(version);
+                    self.flash_ok = true;
+                    self.progress = 1.0;
                     self.phase = Phase::Idle;
                     self.last_error = None;
+                }
+                Msg::WriteDone { version } => {
+                    self.version = Some(version);
+                    self.phase = Phase::Idle;
+                    self.last_error = None;
+                }
+                Msg::Connected { version } => {
+                    self.version = Some(version);
                 }
                 Msg::Failed(e) => {
                     self.phase = Phase::Idle;
@@ -257,6 +290,30 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
     };
     for cmd in cmd_rx {
         match cmd {
+            Command::Ping => match open() {
+                Err(Error::NoDevice) => {
+                    let _ = tx.send(Msg::NoDevice);
+                }
+                Err(Error::MultipleDevices(_)) => {
+                    let _ = tx.send(Msg::MultipleDevices);
+                }
+                Err(e) => report(&tx, &e),
+                Ok(mut p) => {
+                    // a dead/half-unplugged device keeps the handle open but
+                    // never replies -- the default 5 s timeout would stall
+                    // each poll that long, so ping with 1 s and treat any
+                    // no-answer as gone
+                    p.set_timeout(1000);
+                    match p.check() {
+                        Ok(version) => {
+                            let _ = tx.send(Msg::Connected { version });
+                        }
+                        Err(_) => {
+                            let _ = tx.send(Msg::NoDevice);
+                        }
+                    }
+                }
+            },
             Command::Rescan => match open() {
                 Err(Error::NoDevice) => {
                     let _ = tx.send(Msg::NoDevice);
@@ -265,29 +322,38 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     let _ = tx.send(Msg::MultipleDevices);
                 }
                 Err(e) => report(&tx, &e),
-                Ok(mut p) => match pipeline::read_device(&mut p) {
-                    Ok(st) => {
+                // version + cfg only: the app-image dump read_device does
+                // costs ~25 s over HID, which would stall every auto-poll
+                Ok(mut p) => {
+                    let cfg_of = |p: &mut BootProto<transport_hid::HidTransport>| -> Result<[u8; 4096]> {
+                        let mut cfg = [0xFF; 4096];
+                        cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize)?);
+                        Ok(cfg)
+                    };
+                    match p.check().and_then(|v| Ok((v, cfg_of(&mut p)?))) {
+                    Ok((version, cfg)) => {
                         let _ = tx.send(Msg::Params {
-                            version: st.version,
-                            lens: ea9up_core::cfg::decode_region(&st.cfg)
+                            version,
+                            lens: ea9up_core::cfg::decode_region(&cfg)
                                 .into_iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_LENS)
                                 .and_then(|(_, v, _)| match v {
                                     CfgValue::U32(i) => Some(i as u8),
                                     _ => None,
                                 }),
-                            journal: ea9up_core::cfg::decode_region(&st.cfg)
+                            journal: ea9up_core::cfg::decode_region(&cfg)
                                 .into_iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_CALRES)
                                 .and_then(|(_, v, _)| match v {
                                     CfgValue::Journal(j) => Some(j),
                                     _ => None,
                                 }),
-                            names: ea9up_core::cfg::decode_names(&st.cfg),
+                            names: ea9up_core::cfg::decode_names(&cfg),
                         });
                     }
                     Err(e) => report(&tx, &e),
-                },
+                    }
+                }
             },
             Command::FlashAndWrite { path, manifest, changes } => {
                 let _ = tx.send(Msg::Busy);
@@ -365,13 +431,12 @@ fn do_flash(
     p.start(version)?;
     p.stream(&patched)?;
     drop(p);
-    drop(tx.clone().send(Msg::ReplugWait));
-    // verification after replug, same single-adapter contract
+    let _ = tx.send(Msg::FlashDone);
     let mut p2 = wait_replug(open)?;
-    let expected_app = padded(&patched);
-    pipeline::verify_write(&mut p2, &expected_app, &[], true)?;
+    pipeline::verify_stream(&mut p2, &patched)?;
+    let version = p2.check()?;
     pump.join().ok();
-    let _ = tx.send(Msg::VerifiedOk);
+    let _ = tx.send(Msg::VerifiedOk { version });
     Ok(())
 }
 
@@ -398,7 +463,8 @@ fn do_write(
     let _ = tx.send(Msg::ReplugWait);
     let mut p2 = wait_replug(open)?;
     pipeline::verify_write(&mut p2, &padded(&app), &expected, true)?;
-    let _ = tx.send(Msg::VerifiedOk);
+    let version = p2.check()?;
+    let _ = tx.send(Msg::WriteDone { version });
     Ok(())
 }
 
@@ -444,6 +510,19 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.try_msg();
+        // auto-poll: once a second while idle.  Disconnected -> Rescan (full
+        // config read); connected -> Ping (version only, keeps the table
+        // editable and still notices an unplug).
+        if matches!(self.phase, Phase::Idle) && Instant::now() >= self.poll_at
+        {
+            self.poll_at = Instant::now() + Duration::from_secs(1);
+            if self.version.is_none() {
+                let _ = self.cmd_tx.send(Command::Rescan);
+            } else {
+                let _ = self.cmd_tx.send(Command::Ping);
+            }
+            ctx.request_repaint_after(Duration::from_millis(1100));
+        }
         // the About button and the About window live in different closures;
         // this flag carries "the click that opened it" between them
         let mut about_just_opened = false;
@@ -454,11 +533,6 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let tex = self
-                    .logo_tex
-                    .get_or_insert_with(|| ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR))
-                    .clone();
-                ui.add(egui::Image::new(&tex).max_size(egui::vec2(22.0_f32, 22.0_f32)));
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -516,13 +590,6 @@ impl eframe::App for App {
             self.flash_section(ui, ctx);
             ui.add_space(16.0);
             self.params_section(ui, ctx);
-            if let Some(err) = &self.last_error {
-                ui.add_space(16.0);
-                ui.colored_label(
-                    status_err(self.dark),
-                    format!("{}: {}", t!("error_label"), localize_error(err)),
-                );
-            }
         });
     }
 }
@@ -563,11 +630,6 @@ impl App {
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
             ui.horizontal(|ui| {
-                let label = match self.image_path.as_ref() {
-                    Some(p) => egui::RichText::new(p.display().to_string()),
-                    None => egui::RichText::new("(.bin)").weak(),
-                };
-                ui.label(label);
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
                         self.image_path = Some(p.clone());
@@ -579,21 +641,54 @@ impl App {
                         self.load_sidecar();
                     }
                 }
+                let label = match self.image_path.as_ref() {
+                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                    None => egui::RichText::new("(.bin)").weak(),
+                };
+                ui.label(label);
             });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
+                    .clicked()
+                {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("json", &["json"]).pick_file() {
+                        self.manifest_path = Some(p);
+                    }
+                }
+                let label = match self.manifest_path.as_ref() {
+                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                    None => egui::RichText::new(t!("no_manifest")).weak(),
+                };
+                ui.label(label);
+            });
+            if self.manifest_path.is_none() {
+                ui.label(egui::RichText::new(t!("manifest_hint")).weak().small());
+            }
             match self.phase {
-                Phase::Working | Phase::Replug => {
+                Phase::Working | Phase::Replug | Phase::Flashed => {
                     // bar from the first moment: the pre-flash check and the
                     // post-replug verify both feed it via dump() callbacks
-                    ui.add(
-                        egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
-                            .fill(ACCENT)
-                            .show_percentage(),
-                    );
+                    if !matches!(self.phase, Phase::Flashed) {
+                        ui.add(
+                            egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
+                                .fill(ACCENT)
+                                .show_percentage(),
+                        );
+                    }
                     if matches!(self.phase, Phase::Replug) {
                         ui.label(t!("replug_wait"));
+                    } else if matches!(self.phase, Phase::Flashed) {
+                        ui.label(t!("flash_done"));
                     } else if self.progress > 0.0 {
                         ui.label(t!("flash_started"));
                     }
+                }
+                _ if self.flash_ok => {
+                    ui.add(
+                        egui::ProgressBar::new(1.0).fill(ACCENT).show_percentage(),
+                    );
+                    ui.label(t!("flash_done"));
                 }
                 _ => {}
             }
@@ -604,27 +699,13 @@ impl App {
         let dark = self.dark;
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
-            if let Some(i) = self.device_lens {
-                ui.label(t!("current_preset", stop = STOPS[i as usize]));
-            }
-            if let Some(j) = &self.device_journal {
-                let shown: Vec<String> = FOCALS
-                    .iter()
-                    .filter_map(|f| {
-                        ea9up_core::cfg::journal_get(j, *f).map(|v| format!("{f} mm → {v}"))
-                    })
-                    .collect();
-                if !shown.is_empty() {
-                    ui.label(egui::RichText::new(shown.join("  ·  ")).weak());
-                }
-            }
             ui.add_space(4.0);
             let locked = self.locked();
-            // one table with a sticky header -- the columns align because
-            // header and body are the same table, not two grids
-            // fill the space left between the section header and the bottom
-            // buttons instead of a fixed pixel cap
-            let table_h = (ui.available_height() - 92.0_f32).max(120.0_f32);
+            // reserve exactly the bottom controls (buttons row + spacing,
+            // plus the error line when one is showing) -- a fixed pad here
+            // left a large dead gap between the table and the buttons
+            let reserve = 56.0_f32 + if self.last_error.is_some() { 24.0 } else { 0.0 };
+            let table_h = (ui.available_height() - reserve).max(120.0_f32);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
@@ -671,31 +752,43 @@ impl App {
                         });
                     }
                 });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!locked, egui::Button::new(t!("save_sidecar"))).clicked() {
-                    self.save_sidecar();
-                }
-                let flash_clicked = ui.add_enabled(
-                    !locked && self.image_path.is_some(),
-                    egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
-                );
-                if flash_clicked.clicked() {
-                    // one button: flash the image, then write the table's
-                    // names/exit pupils -- the table must validate first
-                    match self.collect_changes() {
-                        Err(e) => self.last_error = Some(e),
-                        Ok(changes) => {
-                            self.phase = Phase::Working;
-                            self.progress = 0.0;
-                            self.last_error = None;
-                            let path = self.image_path.clone().unwrap();
-                            let manifest = self.manifest_path.clone();
-                            self.cmd_tx
-                                .send(Command::FlashAndWrite { path, manifest, changes })
-                                .ok();
-                            ctx.request_repaint();
+            // bottom controls pinned to the card floor; bottom_up so the
+            // table above can claim all leftover height
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!locked, egui::Button::new(t!("save_sidecar"))).clicked() {
+                        self.save_sidecar();
+                    }
+                    let flash_clicked = ui.add_enabled(
+                        !locked && self.image_path.is_some(),
+                        egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
+                    );
+                    if flash_clicked.clicked() {
+                        // one button: flash the image, then write the table's
+                        // names/exit pupils -- the table must validate first
+                        match self.collect_changes() {
+                            Err(e) => self.last_error = Some(e),
+                            Ok(changes) => {
+                                self.phase = Phase::Working;
+                                self.progress = 0.0;
+                                self.flash_ok = false;
+                                self.last_error = None;
+                                let path = self.image_path.clone().unwrap();
+                                let manifest = self.manifest_path.clone();
+                                self.cmd_tx
+                                    .send(Command::FlashAndWrite { path, manifest, changes })
+                                    .ok();
+                                ctx.request_repaint();
+                            }
                         }
                     }
+                });
+                if let Some(err) = &self.last_error {
+                    ui.add_space(8.0);
+                    ui.colored_label(
+                        status_err(self.dark),
+                        format!("{}: {}", t!("error_label"), localize_error(err)),
+                    );
                 }
             });
         });

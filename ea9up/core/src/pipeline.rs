@@ -234,6 +234,22 @@ pub fn verify_write<T: Transport>(
     Ok(())
 }
 
+/// Verify only the bytes actually streamed: dump(base, expected.len())
+/// and byte-compare, tolerating mismatches confined to the LOG window
+/// (the debug image writes its trail there after boot).  The untouched
+/// tail is never read -- much faster than verify_write for images well
+/// below APP_MAX; full-window verification stays available via verify.
+pub fn verify_stream<T: Transport>(proto: &mut BootProto<T>, expected: &[u8]) -> Result<()> {
+    let got = proto.dump(APP_BASE, expected.len())?;
+    if let Some(i) = (0..expected.len()).find(|&i| got[i] != expected[i]) {
+        let tolerated = |j: usize| got[j] == expected[j] || (LOG_BASE..LOG_END).contains(&j);
+        if !(i..expected.len()).all(tolerated) {
+            return Err(verify_err(i));
+        }
+    }
+    Ok(())
+}
+
 fn verify_err(offset: usize) -> Error {
     Error::Verify { addr: APP_BASE + offset as u32, offset }
 }

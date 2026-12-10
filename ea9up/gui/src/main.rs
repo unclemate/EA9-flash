@@ -10,6 +10,11 @@ use eframe::egui;
 rust_i18n::i18n!("locales");
 
 fn main() {
+    // eframe 0.29 + glow on Wayland flickers the desktop through the window;
+    // drop the Wayland socket so winit falls back to Xwayland (stable x11).
+    // winit 0.29 has no backend override env var (WINIT_UNIX_BACKEND removed)
+    #[cfg(target_os = "linux")]
+    std::env::remove_var("WAYLAND_DISPLAY");
     rust_i18n::set_locale(&sys_locale_or_default());
 
     let logo = ui::logo_image();
@@ -20,7 +25,8 @@ fn main() {
     };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([450.0, 720.0])
+            .with_inner_size([374.0_f32, 640.0_f32])
+            .with_resizable(false)
             .with_title(rust_i18n::t!("app_title").to_string())
             .with_icon(std::sync::Arc::new(icon)),
         ..Default::default()
@@ -48,7 +54,7 @@ fn install_fonts(cc: &eframe::CreationContext<'_>) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "cjk".into(),
-        egui::FontData::from_static(include_bytes!("../assets/HarmonyOS-SC-subset.ttf"))
+        egui::FontData::from_static(include_bytes!("../assets/NotoSansSC-subset.ttf"))
             .into(),
     );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {

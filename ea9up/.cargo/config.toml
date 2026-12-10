@@ -1,0 +1,14 @@
+# macOS 交叉编译：为 cc-rs（build script）指定 osxcross 工具链
+[target.aarch64-apple-darwin]
+linker = "/home/changh/.cargo/osxcross-aarch64-clang.sh"
+
+[env]
+CC_aarch64_apple_darwin = "/usr/local/osx-ndk-x86/bin/aarch64-apple-darwin23.4-clang"
+CXX_aarch64_apple_darwin = "/usr/local/osx-ndk-x86/bin/aarch64-apple-darwin23.4-clang++"
+AR_aarch64_apple_darwin = "/usr/local/osx-ndk-x86/bin/aarch64-apple-darwin23.4-ar"
+CC_x86_64_apple_darwin = "/usr/local/osx-ndk-x86/bin/x86_64-apple-darwin23.4-clang"
+CXX_x86_64_apple_darwin = "/usr/local/osx-ndk-x86/bin/x86_64-apple-darwin23.4-clang++"
+AR_x86_64_apple_darwin = "/usr/local/osx-ndk-x86/bin/x86_64-apple-darwin23.4-ar"
+
+[target.x86_64-apple-darwin]
+linker = "/home/changh/.cargo/osxcross-x86_64-clang.sh"
