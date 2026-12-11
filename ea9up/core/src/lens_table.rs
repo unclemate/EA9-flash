@@ -28,6 +28,19 @@ const STOP_OVERRIDES: [(u16, f64); 7] = [
     (135, 13.0),
 ];
 
+/// The camera's one-shot hw-switch dial code (f/1.2): never a preset's AV.
+pub const HW_SWITCH_AV: u16 = 0x10AA;
+
+/// The dial code (u16, 256 x AV + 4096) for the f-number `f`, snapped to
+/// the nearest third stop -- the same formula `select_av` applies.
+pub fn av_from_f_number(f: f64) -> u16 {
+    if f <= 0.0 {
+        return 0;
+    }
+    let n = (6.0 * f.log2()).round() as i32;
+    (4096 + (256 * n) / 3) as u16
+}
+
 /// The camera's dial code (u16, 256 x AV + 4096) for the preset bound to
 /// `focal_mm`.  av = 4096 + (256*n)/3 truncated, n = round(6*log2(F)) for
 /// the dial f-number F -- the third stop nearest focal / 10, or the
@@ -104,5 +117,37 @@ pub fn patch_name(app: &mut [u8], off: usize, idx: usize, name: &str) -> Result<
     let field = &mut app[start..start + NAME_LEN];
     field.fill(0);
     field[..name.len()].copy_from_slice(name.as_bytes());
+    Ok(())
+}
+
+/// Overwrite preset `idx`'s focal_mm in place -- same 2-byte slot, the
+/// layout never moves.  10..=1000 mm; duplicates across slots are allowed.
+pub fn patch_focal(app: &mut [u8], off: usize, idx: usize, focal_mm: u16) -> Result<()> {
+    if idx >= 27 {
+        return Err(Error::BadImage(format!("preset index {idx} out of range")));
+    }
+    if !(10..=1000).contains(&focal_mm) {
+        return Err(Error::BadImage(format!(
+            "focal {focal_mm} mm outside 10..=1000"
+        )));
+    }
+    let start = off + idx * ENTRY_LEN + 2;
+    app[start..start + 2].copy_from_slice(&focal_mm.to_le_bytes());
+    Ok(())
+}
+
+/// Overwrite preset `idx`'s select_av in place.  Must stay a dial code
+/// (>= 4096) and never claim the hw-switch stop.
+pub fn patch_select_av(app: &mut [u8], off: usize, idx: usize, av: u16) -> Result<()> {
+    if idx >= 27 {
+        return Err(Error::BadImage(format!("preset index {idx} out of range")));
+    }
+    if av < 4096 || av == HW_SWITCH_AV {
+        return Err(Error::BadImage(format!(
+            "dial code 0x{av:04X} is not a usable preset AV"
+        )));
+    }
+    let start = off + idx * ENTRY_LEN;
+    app[start..start + 2].copy_from_slice(&av.to_le_bytes());
     Ok(())
 }

@@ -88,6 +88,72 @@ fn patch_name_round_trips_and_pads_with_nuls() {
 }
 
 #[test]
+fn patch_focal_and_select_av_write_in_place() {
+    let mut app = table_bytes(None);
+    let off = lens_table::locate(&app).unwrap();
+    lens_table::patch_focal(&mut app, off, 3, 55).unwrap();
+    lens_table::patch_select_av(&mut app, off, 3, 4096 + 256).unwrap();
+    assert_eq!(app.len(), table_bytes(None).len());
+    let e = off + 3 * lens_table::ENTRY_LEN;
+    assert_eq!(u16::from_le_bytes(app[e + 2..e + 4].try_into().unwrap()), 55);
+    assert_eq!(u16::from_le_bytes(app[e..e + 2].try_into().unwrap()), 4096 + 256);
+}
+
+#[test]
+fn patch_focal_and_select_av_validate_ranges() {
+    let mut app = table_bytes(None);
+    let off = lens_table::locate(&app).unwrap();
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 0, 9),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 0, 1001),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 27, 50),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_select_av(&mut app, off, 0, 4095),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_select_av(&mut app, off, 0, lens_table::HW_SWITCH_AV),
+        Err(Error::BadImage(_))
+    ));
+}
+
+#[test]
+fn av_from_f_number_matches_the_select_av_grid() {
+    // non-override focals claim focal/10; the 7 overridden ones claim their
+    // own stop (gen_optical.py's STOP_OVERRIDE) -- select_av is the truth
+    let overrides: [(u16, f64); 7] = [
+        (15, 1.6),
+        (21, 2.0),
+        (24, 2.2),
+        (60, 6.3),
+        (75, 7.1),
+        (85, 8.0),
+        (135, 13.0),
+    ];
+    for f in FOCALS {
+        let stop = overrides
+            .iter()
+            .find(|&&(k, _)| k == f)
+            .map(|&(_, v)| v)
+            .unwrap_or(f as f64 / 10.0);
+        assert_eq!(
+            lens_table::av_from_f_number(stop),
+            lens_table::select_av(f),
+            "focal {f}"
+        );
+    }
+    assert_eq!(lens_table::av_from_f_number(0.0), 0);
+}
+
+#[test]
 fn patch_name_rejects_long_and_non_ascii_names() {
     let mut app = table_bytes(None);
     let off = lens_table::locate(&app).unwrap();
