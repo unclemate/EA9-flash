@@ -167,3 +167,13 @@ fn patch_name_rejects_long_and_non_ascii_names() {
         Err(Error::BadImage(_))
     ));
 }
+
+#[test]
+fn f_number_from_av_round_trips_the_stock_stops() {
+    for f in FOCALS {
+        let av = lens_table::select_av(f);
+        let back = lens_table::f_number_from_av(av).unwrap();
+        assert_eq!(lens_table::av_from_f_number(back), av, "av 0x{av:04X}");
+    }
+    assert!(lens_table::f_number_from_av(4095).is_none());
+}

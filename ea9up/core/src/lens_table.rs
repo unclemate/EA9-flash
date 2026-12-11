@@ -41,6 +41,16 @@ pub fn av_from_f_number(f: f64) -> u16 {
     (4096 + (256 * n) / 3) as u16
 }
 
+/// The f-number a dial code stands for -- `av_from_f_number`'s inverse on
+/// the third-stop grid.  Codes below the grid come back as None.
+pub fn f_number_from_av(av: u16) -> Option<f64> {
+    if av < 4096 {
+        return None;
+    }
+    let n = ((av - 4096) as f64 * 3.0 / 256.0).round();
+    Some((n / 6.0).exp2())
+}
+
 /// The camera's dial code (u16, 256 x AV + 4096) for the preset bound to
 /// `focal_mm`.  av = 4096 + (256*n)/3 truncated, n = round(6*log2(F)) for
 /// the dial f-number F -- the third stop nearest focal / 10, or the

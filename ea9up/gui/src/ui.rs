@@ -23,6 +23,14 @@ const STOPS: [&str; 27] = [
     "f/25", "f/29",
 ];
 
+/// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
+fn stop_label(av: u16) -> String {
+    match lens_table::f_number_from_av(av) {
+        Some(f) => format!("{f:.1}"),
+        None => String::new(),
+    }
+}
+
 pub enum Command {
     Rescan,
     /// Presence check while connected: version only, no cfg dump -- must
@@ -51,6 +59,7 @@ pub enum Msg {
 
 pub struct RowEdit {
     user_focal: String,
+    stop: String,
     name: String,
     xpd: String,
     scale: String,
@@ -180,7 +189,7 @@ impl App {
         std::thread::spawn(move || worker(cmd_rx, worker_tx));
         let rows = FOCALS
             .iter()
-            .map(|f| RowEdit { user_focal: f.to_string(), name: String::new(), xpd: String::new(), scale: String::new() })
+            .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
         let _ = cc;
         App {
@@ -222,17 +231,33 @@ impl App {
                     // device has no calibration for stay blank.  Only blank
                     // cells are seeded -- a Params arriving while the user is
                     // typing (queued rescans, a replug) must not erase input.
+                    // the device's cfg tables are keyed by the FOCAL THE
+                    // FIRMWARE TABLE CARRIES, which a sidecar may have
+                    // patched -- seed by each row's effective focal
+                    let effs: Vec<u16> = self
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            r.user_focal
+                                .trim()
+                                .parse::<u16>()
+                                .ok()
+                                .filter(|f| *f != FOCALS[i])
+                                .unwrap_or(FOCALS[i])
+                        })
+                        .collect();
                     if let Some(j) = &journal {
                         for (i, row) in self.rows.iter_mut().enumerate() {
                             if row.xpd.trim().is_empty() {
-                                row.xpd = ea9up_core::cfg::journal_get(j, FOCALS[i])
+                                row.xpd = ea9up_core::cfg::journal_get(j, effs[i])
                                     .map(|v| v.to_string())
                                     .unwrap_or_default();
                             }
                         }
                     }
                     for (f, n) in &names {
-                        if let Some(i) = FOCALS.iter().position(|&f2| f2 == *f) {
+                        if let Some(i) = (0..27).find(|&i| effs[i] == *f) {
                             self.rows[i].name = n.clone();
                         }
                     }
@@ -241,7 +266,7 @@ impl App {
                         if row.scale.trim().is_empty() {
                             row.scale = scales
                                 .iter()
-                                .find(|&&(f, _)| f == FOCALS[i])
+                                .find(|&&(f, _)| f == effs[i])
                                 .map(|&(_, s)| s.to_string())
                                 .unwrap_or_default();
                         }
@@ -809,7 +834,11 @@ impl App {
                     for (i, row) in self.rows.iter_mut().enumerate() {
                         body.row(26.0_f32, |mut r| {
                             r.col(|ui| {
-                                ui.add_enabled(false, egui::Label::new(egui::RichText::new(STOPS[i]).weak()));
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.stop)
+                                        .desired_width(52.0),
+                                );
                             });
                             r.col(|ui| {
                                 ui.add_enabled(
@@ -896,6 +925,10 @@ impl App {
                         .user_focal_mm
                         .map(|f| f.to_string())
                         .unwrap_or_else(|| FOCALS[i].to_string());
+                    row.stop = e
+                        .user_select_av
+                        .map(|av| stop_label(av))
+                        .unwrap_or_else(|| stop_label(lens_table::select_av(FOCALS[i])));
                 }
             }
             return;
@@ -918,23 +951,53 @@ impl App {
             return;
         };
         let Ok(bytes) = std::fs::read(&image_path) else { return };
-        let entries = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| SidecarEntry {
+        let mut entries = Vec::with_capacity(self.rows.len());
+        let mut seen_avs: std::collections::HashSet<u16> = std::collections::HashSet::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            let user_focal_mm = r.user_focal.parse::<u16>().ok().filter(|f| *f != FOCALS[i]);
+            let user_select_av = if r.stop.trim().is_empty() {
+                None
+            } else {
+                match r.stop.trim().parse::<f64>() {
+                    Ok(f) if f > 0.0 => {
+                        let av = lens_table::av_from_f_number(f);
+                        if av == lens_table::select_av(FOCALS[i]) {
+                            None
+                        } else {
+                            Some(av)
+                        }
+                    }
+                    _ => {
+                        self.last_error =
+                            Some(format!("{} ({})", t!("stop_invalid"), STOPS[i]));
+                        return;
+                    }
+                }
+            };
+            let eff_av = user_select_av.unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
+            if seen_avs.contains(&eff_av) {
+                self.last_error =
+                    Some(t!("av_duplicate", stop = if r.stop.trim().is_empty() { STOPS[i].to_string() } else { r.stop.trim().to_string() }).to_string());
+                return;
+            }
+            seen_avs.insert(eff_av);
+            entries.push(SidecarEntry {
                 select_av: lens_table::select_av(FOCALS[i]),
                 focal_mm: FOCALS[i],
                 name: r.name.clone(),
-                user_focal_mm: r.user_focal.parse::<u16>().ok().filter(|f| *f != FOCALS[i]),
-                user_select_av: None,
-            })
-            .collect();
+                user_focal_mm,
+                user_select_av,
+            });
+        }
         let sc = Sidecar {
             image_sha256: sha256(&bytes),
             schema: sidecar::SCHEMA,
             entries,
         };
+        if let Err(e) = sc.validate() {
+            self.last_error = Some(e.to_string());
+            return;
+        }
         self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
     }
 
@@ -945,12 +1008,25 @@ impl App {
         let mut changes = Vec::new();
         // write the name table only when it differs from the device's, so an
         // exit-pupil-only edit never wipes stored names
+        let effs: Vec<u16> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                r.user_focal
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|f| *f != FOCALS[i])
+                    .unwrap_or(FOCALS[i])
+            })
+            .collect();
         let names: Vec<(u16, String)> = self
             .rows
             .iter()
             .enumerate()
             .filter(|&(_, r)| !r.name.trim().is_empty())
-            .map(|(i, r)| (FOCALS[i], r.name.trim().to_string()))
+            .map(|(i, r)| (effs[i], r.name.trim().to_string()))
             .collect();
         if names != self.device_names {
             changes.push(CfgChange::SetNames(names));
@@ -964,10 +1040,10 @@ impl App {
             .map(|(i, r)| {
                 let s = r.scale.trim();
                 if s.is_empty() {
-                    return Ok((FOCALS[i], 0));
+                    return Ok((effs[i], 0));
                 }
                 s.parse::<u16>()
-                    .map(|v| (FOCALS[i], v))
+                    .map(|v| (effs[i], v))
                     .map_err(|_| format!("{} ({})", t!("scale_invalid"), STOPS[i]))
             })
             .collect::<std::result::Result<_, _>>()?;
@@ -982,17 +1058,11 @@ impl App {
             changes.push(CfgChange::SetScales(scales));
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let user_focal = row.user_focal.trim().parse::<u16>().ok();
-            if let Some(f) = user_focal {
-                if f != FOCALS[i] {
-                    return Err(t!("focal_mismatch_warn", user = f, preset = FOCALS[i]).to_string());
-                }
-            }
             let xpd = row.xpd.trim();
             if !xpd.is_empty() {
                 match xpd.parse::<u16>() {
                     Ok(v) if (200..=4095).contains(&v) => {
-                        changes.push(CfgChange::SetExitPupil { focal: FOCALS[i], value: v });
+                        changes.push(CfgChange::SetExitPupil { focal: effs[i], value: v });
                     }
                     _ => {
                         return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
