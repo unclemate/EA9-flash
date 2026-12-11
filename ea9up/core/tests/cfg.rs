@@ -100,7 +100,7 @@ fn encode_calr_rejects_out_of_range_values_and_focals() {
         Err(Error::Refused(_))
     ));
     assert!(matches!(
-        cfg::encode_calr(&[(51, 650)]),
+        cfg::encode_calr(&[(0, 650)]),
         Err(Error::Refused(_))
     ));
     let too_many = vec![(50u16, 650u16); 33];
@@ -165,7 +165,7 @@ fn names_roundtrip_through_a_region() {
 
     // limits fail loud
     assert!(cfg::encode_names(&[(FOCALS[0], "x".repeat(cfg::NAME_MAX + 1).to_string())]).is_err());
-    assert!(cfg::encode_names(&[(1234, "no".to_string())]).is_err());
+    assert!(cfg::encode_names(&[(0, "no".to_string())]).is_err());
 
     // verify sees the rows as raw records, not invented single values
     let recs = cfg::decode_region(&region);
@@ -201,5 +201,28 @@ fn scales_roundtrip_through_a_region() {
     assert_eq!(cfg::decode_scales(&region2).len(), FOCALS.len());
 
     // limits fail loud: an unknown focal is refused
-    assert!(cfg::encode_scales(&[(1234, 21)]).is_err());
+    assert!(cfg::encode_scales(&[(0, 21)]).is_err());
+}
+
+#[test]
+fn encoders_accept_custom_focal_keys() {
+    // a user-patched focal (not in FOCALS) must still key the cfg tables:
+    // the firmware looks these up by the table's (patched) focal_mm
+    let entries = vec![(55u16, "custom".to_string())];
+    let rows = cfg::encode_names(&entries).unwrap();
+    assert_eq!(rows.len(), cfg::NAME_ROWS);
+    let scale_row = cfg::encode_scales(&[(55, 12)]).unwrap();
+    let mut region = [0xFF; cfg::REGION_BYTES];
+    let slot = cfg::SLOT_SCALE * cfg::ROW_BYTES;
+    region[slot..slot + cfg::ROW_BYTES].copy_from_slice(&scale_row);
+    assert_eq!(cfg::decode_scales(&region), [(55, 12)]);
+    let journal_row = cfg::encode_calr(&[(55, 650)]).unwrap();
+    let cfg::CfgValue::Journal(j) = cfg::decode_journal_row(&journal_row) else {
+        panic!("journal decode");
+    };
+    assert_eq!(cfg::journal_get(&j, 55), Some(650));
+    // focal 0 is never real
+    assert!(cfg::encode_names(&[(0, "x".into())]).is_err());
+    assert!(cfg::encode_scales(&[(0, 1)]).is_err());
+    assert!(cfg::encode_calr(&[(0, 650)]).is_err());
 }

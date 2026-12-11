@@ -6,7 +6,6 @@
 //! old index is not re-read under a new meaning.
 
 use crate::error::{Error, Result};
-use crate::lens_table::FOCALS;
 
 pub const ROW_WORDS: usize = 64;
 pub const ROW_BYTES: usize = ROW_WORDS * 4;
@@ -147,9 +146,9 @@ pub fn decode_names(region: &[u8; REGION_BYTES]) -> Vec<(u16, String)> {
 pub fn encode_names(entries: &[(u16, String)]) -> Result<Vec<(usize, [u8; ROW_BYTES])>> {
     let mut rows = vec![[0xFF; ROW_BYTES]; NAME_ROWS];
     for (focal, name) in entries {
-        if !FOCALS.contains(focal) {
+        if *focal == 0 {
             return Err(Error::Refused(format!(
-                "focal {focal} is not a lens-table focal"
+                "focal {focal} is not a usable lens-table key (0 is never real)"
             )));
         }
         let bytes = name.as_bytes();
@@ -208,9 +207,9 @@ pub fn decode_scales(region: &[u8; REGION_BYTES]) -> Vec<(u16, u16)> {
 /// cleared scale really clears).
 pub fn encode_scales(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
     for &(focal, _) in entries {
-        if !FOCALS.contains(&focal) {
+        if focal == 0 {
             return Err(Error::Refused(format!(
-                "focal {focal} is not a lens-table focal"
+                "focal {focal} is not a usable lens-table key (0 is never real)"
             )));
         }
     }
@@ -288,9 +287,9 @@ pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
         )));
     }
     for &(focal, value) in entries {
-        if !FOCALS.contains(&focal) {
+        if focal == 0 {
             return Err(Error::Refused(format!(
-                "focal {} is not a lens-table focal",
+                "focal {} is not a usable lens-table key (0 is never real)",
                 focal
             )));
         }
