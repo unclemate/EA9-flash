@@ -927,6 +927,7 @@ impl App {
                 focal_mm: FOCALS[i],
                 name: r.name.clone(),
                 user_focal_mm: r.user_focal.parse::<u16>().ok().filter(|f| *f != FOCALS[i]),
+                user_select_av: None,
             })
             .collect();
         let sc = Sidecar {

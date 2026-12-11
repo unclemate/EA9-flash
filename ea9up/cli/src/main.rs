@@ -37,7 +37,8 @@ fn usage() -> ! {
          \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
          \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <focal>:<value>\n\
          \x20            --name <focal>:<name>  --scale <focal>:<value> (0 clears)\n\
-         \x20 names <image> [--set <idx>=<name>]...  edit the sidecar's lens names"
+         \x20 names <image> [--set <idx>=<name>] [--focal <idx>=<mm>] [--stop <idx>=<F>]\n\
+         \x20   edit the sidecar's lens names, focals and dial stops"
     );
     exit(2);
 }
@@ -110,7 +111,12 @@ fn patch_image(image_path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         let off = ea9up_core::lens_table::locate(&patched)?;
         if sc.can_apply(&hash, &patched) {
             let n = sc.apply(&mut patched, off)?;
-            println!("re-applied {n} lens names from {}", sidecar_path.display());
+            let (names, focals, stops) = sc.applied_counts();
+            println!(
+                "re-applied from {}: {names} name(s), {focals} focal(s), {stops} dial stop(s) \
+                 over {n} preset(s)",
+                sidecar_path.display()
+            );
         } else {
             // silent drift would flash names the user believes are in
             return Err(Error::Refused(format!(
@@ -479,16 +485,18 @@ fn cmd_names(args: &[String]) -> Result<()> {
                 focal_mm: f,
                 name: format!("preset {i}"),
                 user_focal_mm: None,
+                user_select_av: None,
             })
             .collect(),
     });
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--set" {
+        if args[i] == "--set" || args[i] == "--focal" || args[i] == "--stop" {
+            let flag = &args[i];
             i += 1;
-            let kv = args.get(i).ok_or_else(|| Error::Refused("--set needs idx=name".into()))?;
-            let (idx, name) = kv.split_once('=').ok_or_else(|| {
-                Error::Refused("--set needs <idx>=<name>, ASCII, under 64 bytes".into())
+            let kv = args.get(i).ok_or_else(|| Error::Refused(format!("{flag} needs idx=value")))?;
+            let (idx, val) = kv.split_once('=').ok_or_else(|| {
+                Error::Refused(format!("{flag} needs <idx>=<value>"))
             })?;
             let idx: usize = idx
                 .parse()
@@ -496,10 +504,32 @@ fn cmd_names(args: &[String]) -> Result<()> {
             if idx >= sc.entries.len() {
                 return Err(Error::Refused(format!("preset index {idx} out of range")));
             }
-            sc.entries[idx].name = name.to_string();
+            let stock_focal = ea9up_core::lens_table::FOCALS[idx];
+            match flag.as_str() {
+                "--set" => sc.entries[idx].name = val.to_string(),
+                "--focal" => {
+                    let mm: u16 = val
+                        .parse()
+                        .map_err(|_| Error::Refused(format!("--focal needs <idx>=<mm>: {val:?}")))?;
+                    if !(10..=1000).contains(&mm) {
+                        return Err(Error::Refused(format!("focal {mm} mm outside 10..=1000")));
+                    }
+                    sc.entries[idx].user_focal_mm = (mm != stock_focal).then_some(mm);
+                }
+                "--stop" => {
+                    let f: f64 = val
+                        .parse()
+                        .map_err(|_| Error::Refused(format!("--stop needs <idx>=<f-number>, e.g. 3=4.0: {val:?}")))?;
+                    let av = ea9up_core::lens_table::av_from_f_number(f);
+                    sc.entries[idx].user_select_av =
+                        (av != ea9up_core::lens_table::select_av(stock_focal)).then_some(av);
+                }
+                _ => unreachable!(),
+            }
         }
         i += 1;
     }
+    sc.validate()?;
     sc.image_sha256 = image_hash(&bytes);
     sc.save(&sidecar_path)?;
     let names = ea9up_core::lens_table::names(&bytes, off)?;
