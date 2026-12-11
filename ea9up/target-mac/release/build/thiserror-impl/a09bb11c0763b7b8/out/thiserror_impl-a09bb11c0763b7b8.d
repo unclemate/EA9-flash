@@ -1,0 +1,17 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/release/build/thiserror-impl/a09bb11c0763b7b8/out/thiserror_impl-a09bb11c0763b7b8.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/ast.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/attr.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/expand.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fallback.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fmt.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/generics.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/prop.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/scan_expr.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/unraw.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/valid.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/release/build/thiserror-impl/a09bb11c0763b7b8/out/libthiserror_impl-a09bb11c0763b7b8.so: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/ast.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/attr.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/expand.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fallback.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fmt.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/generics.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/prop.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/scan_expr.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/unraw.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/valid.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/ast.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/attr.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/expand.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fallback.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/fmt.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/generics.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/prop.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/scan_expr.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/unraw.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-impl-2.0.21/src/valid.rs:
+
+# env-dep:CARGO_PKG_VERSION_PATCH=21

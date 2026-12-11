@@ -1,0 +1,11 @@
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/fdeflate/6e78586a8d00176c/out/fdeflate-6e78586a8d00176c.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/compress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/decompress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/huffman.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/tables.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/fdeflate/6e78586a8d00176c/out/libfdeflate-6e78586a8d00176c.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/compress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/decompress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/huffman.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/tables.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/fdeflate/6e78586a8d00176c/out/libfdeflate-6e78586a8d00176c.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/compress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/decompress.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/huffman.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/tables.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/compress.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/decompress.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/huffman.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/fdeflate-0.3.7/src/tables.rs:

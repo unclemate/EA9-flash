@@ -1,0 +1,12 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/aarch64-apple-darwin/release/deps/ecolor-1b5c8fadcdef01b8.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/color32.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva_gamma.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/rgba.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hex_color_runtime.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/aarch64-apple-darwin/release/deps/libecolor-1b5c8fadcdef01b8.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/color32.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva_gamma.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/rgba.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hex_color_runtime.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/aarch64-apple-darwin/release/deps/libecolor-1b5c8fadcdef01b8.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/color32.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva_gamma.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/rgba.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hex_color_runtime.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/color32.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva_gamma.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hsva.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/rgba.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/ecolor-0.29.1/src/hex_color_runtime.rs:

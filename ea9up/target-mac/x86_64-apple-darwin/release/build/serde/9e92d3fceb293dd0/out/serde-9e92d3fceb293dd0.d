@@ -1,0 +1,14 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e92d3fceb293dd0/out/serde-9e92d3fceb293dd0.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/integer128.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/mod.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/de.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/ser.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e04b328eb432e19/out/private.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e92d3fceb293dd0/out/libserde-9e92d3fceb293dd0.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/integer128.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/mod.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/de.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/ser.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e04b328eb432e19/out/private.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e92d3fceb293dd0/out/libserde-9e92d3fceb293dd0.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/integer128.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/mod.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/de.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/ser.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e04b328eb432e19/out/private.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/integer128.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/mod.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/de.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/serde-1.0.229/src/private/ser.rs:
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e04b328eb432e19/out/private.rs:
+
+# env-dep:OUT_DIR=/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/serde/9e04b328eb432e19/out

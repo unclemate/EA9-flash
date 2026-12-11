@@ -140,8 +140,9 @@ pub fn decode_names(region: &[u8; REGION_BYTES]) -> Vec<(u16, String)> {
     out
 }
 
-/// Encode the name rows for `entries` (focal must be a table focal, name at
-/// most NAME_MAX bytes).  Returns (slot, row) pairs for rows 6..=14; rows
+/// Encode the name rows for `entries` (focal must be nonzero -- it keys
+/// the firmware's lookup by the table's focal_mm, which a sidecar may
+/// have patched; name at most NAME_MAX bytes).  Returns (slot, row) pairs for rows 6..=14; rows
 /// with no entries come back blank, so a removed name really disappears.
 pub fn encode_names(entries: &[(u16, String)]) -> Result<Vec<(usize, [u8; ROW_BYTES])>> {
     let mut rows = vec![[0xFF; ROW_BYTES]; NAME_ROWS];
@@ -202,7 +203,7 @@ pub fn decode_scales(region: &[u8; REGION_BYTES]) -> Vec<(u16, u16)> {
     out
 }
 
-/// Encode the scale row for `entries` (focal must be a table focal;
+/// Encode the scale row for `entries` (focal must be nonzero;
 /// no entries -- or every scale 0 -- come back as a blank row, so a
 /// cleared scale really clears).
 pub fn encode_scales(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {

@@ -1,0 +1,12 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/hidapi/82d4b8a3b0d8ae8e/out/hidapi-82d4b8a3b0d8ae8e.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/error.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/ffi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi/macos.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/macos.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/hidapi/82d4b8a3b0d8ae8e/out/libhidapi-82d4b8a3b0d8ae8e.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/error.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/ffi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi/macos.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/macos.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/hidapi/82d4b8a3b0d8ae8e/out/libhidapi-82d4b8a3b0d8ae8e.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/error.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/ffi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi/macos.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/macos.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/error.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/ffi.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/hidapi/macos.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/hidapi-2.6.7/src/macos.rs:

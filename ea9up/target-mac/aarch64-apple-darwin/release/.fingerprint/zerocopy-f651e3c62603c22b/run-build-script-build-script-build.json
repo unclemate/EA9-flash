@@ -1,0 +1,1 @@
+{"rustc":5470738401306409665,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[14978791715907537109,"build_script_build",false,14414350105020629056]],"local":[{"RerunIfChanged":{"output":"aarch64-apple-darwin/release/build/zerocopy-f651e3c62603c22b/output","paths":["build.rs","Cargo.toml"]}}],"rustflags":[],"config":0,"compile_kind":0}

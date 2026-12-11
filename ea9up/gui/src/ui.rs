@@ -243,7 +243,7 @@ impl App {
                                 .trim()
                                 .parse::<u16>()
                                 .ok()
-                                .filter(|f| *f != FOCALS[i])
+                                .filter(|f| (10..=1000).contains(f) && *f != FOCALS[i])
                                 .unwrap_or(FOCALS[i])
                         })
                         .collect();
@@ -404,15 +404,23 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
             },
             Command::FlashAndWrite { path, manifest, changes } => {
                 let _ = tx.send(Msg::Busy);
-                if let Err(e) = do_flash(&path, manifest.as_deref(), &tx, &open) {
-                    report(&tx, &e);
-                    continue;
-                }
-                // the freshly flashed image is the installed one now, so
-                // the write pass matches; nothing to write -> one pass only
-                if !changes.is_empty() {
-                    if let Err(e) = do_write(&path, changes, &tx, &open) {
-                        report(&tx, &e);
+                // patch ONCE; both passes must see the patched image or the
+                // write pass would re-flash the raw file over the patches
+                match patched_image(&path) {
+                    Err(e) => report(&tx, &e),
+                    Ok(patched) => {
+                        if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), &tx, &open) {
+                            report(&tx, &e);
+                            continue;
+                        }
+                        // the freshly flashed image is the installed one
+                        // now, so the write pass matches; nothing to write
+                        // -> one pass only
+                        if !changes.is_empty() {
+                            if let Err(e) = do_write(&patched, changes, &tx, &open) {
+                                report(&tx, &e);
+                            }
+                        }
                     }
                 }
             }
@@ -422,12 +430,10 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
 
 type OpenFn = dyn Fn() -> Result<BootProto<transport_hid::HidTransport>> + Send + Sync;
 
-fn do_flash(
-    path: &std::path::Path,
-    manifest_path: Option<&std::path::Path>,
-    tx: &Sender<Msg>,
-    open: &OpenFn,
-) -> Result<()> {
+/// The image as it must reach the flash: sidecar names/focals/dial stops
+/// applied in place.  hash and locate() run on the RAW image -- a patched
+/// image would never relocate its own table.
+fn patched_image(path: &std::path::Path) -> Result<Vec<u8>> {
     let bytes = std::fs::read(path)?;
     let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
     let hash = sha256(&bytes);
@@ -439,16 +445,27 @@ fn do_flash(
         if let Some(sc) = Sidecar::load(&sidecar_path)? {
             let off = lens_table::locate(&patched)?;
             if sc.can_apply(&hash, &patched) {
-                let n = sc.apply(&mut patched, off)?;
-                let _ = n;
+                // apply validates the dial codes itself: no duplicate AV
+                // reaches the flash even from a hand-edited sidecar
+                sc.apply(&mut patched, off)?;
             } else {
                 return Err(Error::Refused(format!(
-                    "sidecar {} does not match this image (hash/schema drift) --                      save the names again to rebuild it before flashing",
+                    "sidecar {} does not match this image (hash/schema drift) -- save the names again to rebuild it before flashing",
                     sidecar_path.display()
                 )));
             }
         }
     }
+    Ok(patched)
+}
+
+fn do_flash(
+    patched: &[u8],
+    raw_path: &std::path::Path,
+    manifest_path: Option<&std::path::Path>,
+    tx: &Sender<Msg>,
+    open: &OpenFn,
+) -> Result<()> {
     let mut p = open()?;
     let installed = p.check()?;
     let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
@@ -459,7 +476,7 @@ fn do_flash(
     let manifest = match manifest_path {
         Some(mp) => {
             let m = ea9up_core::pseudo::Manifest::load(mp)?;
-            m.verify_hash(path)?;
+            m.verify_hash(raw_path)?;
             Some(m)
         }
         None => None,
@@ -486,12 +503,11 @@ fn do_flash(
 }
 
 fn do_write(
-    path: &std::path::Path,
+    app: &[u8],
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
     open: &OpenFn,
 ) -> Result<()> {
-    let app = std::fs::read(path)?;
     let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
     std::fs::create_dir_all(&bundle_dir)?;
     let expected: Vec<(u32, CfgValue)>;
@@ -504,7 +520,7 @@ fn do_write(
         let version = p.check()?;
         let st = pipeline::DeviceState {
             version,
-            app: padded(&app),
+            app: padded(app),
             cfg: pipeline::dump_cfg(&mut p)?,
         };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
@@ -517,11 +533,11 @@ fn do_write(
         // garbage lands in flash (observed 2026-12-10)
         drop(p);
         let mut p = open()?;
-        pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
+        pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir)?;
     }
     let _ = tx.send(Msg::ReplugWait);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_write(p, &padded(&app), &expected, true)
+        pipeline::verify_write(p, &padded(app), &expected, true)
     })?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
@@ -831,7 +847,7 @@ impl App {
                     });
                 })
                 .body(|mut body| {
-                    for (i, row) in self.rows.iter_mut().enumerate() {
+                    for row in self.rows.iter_mut() {
                         body.row(26.0_f32, |mut r| {
                             r.col(|ui| {
                                 ui.add_enabled(
@@ -884,7 +900,13 @@ impl App {
                     );
                     if flash_clicked.clicked() {
                         // one button: flash the image, then write the table's
-                        // names/exit pupils -- the table must validate first
+                        // names/exit pupils -- save the table FIRST so the
+                        // flashed sidecar patches match the cfg written, and
+                        // the table must validate before anything leaves
+                        self.save_sidecar();
+                        if self.last_error.is_some() {
+                            return;
+                        }
                         match self.collect_changes() {
                             Err(e) => self.last_error = Some(e),
                             Ok(changes) => {
@@ -954,7 +976,19 @@ impl App {
         let mut entries = Vec::with_capacity(self.rows.len());
         let mut seen_avs: std::collections::HashSet<u16> = std::collections::HashSet::new();
         for (i, r) in self.rows.iter().enumerate() {
-            let user_focal_mm = r.user_focal.parse::<u16>().ok().filter(|f| *f != FOCALS[i]);
+            let user_focal_mm = match r.user_focal.trim().parse::<u16>() {
+                Ok(f) if (10..=1000).contains(&f) => (f != FOCALS[i]).then_some(f),
+                Ok(f) => {
+                    self.last_error =
+                        Some(format!("{} ({}: {})", t!("focal_invalid"), STOPS[i], f));
+                    return;
+                }
+                Err(_) => {
+                    self.last_error =
+                        Some(format!("{} ({})", t!("focal_invalid"), STOPS[i]));
+                    return;
+                }
+            };
             let user_select_av = if r.stop.trim().is_empty() {
                 None
             } else {
@@ -1008,19 +1042,17 @@ impl App {
         let mut changes = Vec::new();
         // write the name table only when it differs from the device's, so an
         // exit-pupil-only edit never wipes stored names
-        let effs: Vec<u16> = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                r.user_focal
-                    .trim()
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|f| *f != FOCALS[i])
-                    .unwrap_or(FOCALS[i])
-            })
-            .collect();
+        let mut effs = Vec::with_capacity(self.rows.len());
+        for (i, r) in self.rows.iter().enumerate() {
+            match r.user_focal.trim().parse::<u16>() {
+                Ok(f) if (10..=1000).contains(&f) => {
+                    effs.push(if f != FOCALS[i] { f } else { FOCALS[i] })
+                }
+                _ => {
+                    return Err(format!("{} ({})", t!("focal_invalid"), STOPS[i]));
+                }
+            }
+        }
         let names: Vec<(u16, String)> = self
             .rows
             .iter()
@@ -1182,5 +1214,85 @@ mod font_tests {
                 assert!(chars.contains(c), "char {c:?} is missing from the font subset -- regenerate gui/assets (see README)");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::patched_image;
+    use ea9up_core::lens_table::{self, FOCALS};
+    use ea9up_core::sidecar::{Sidecar, SidecarEntry};
+    use std::path::PathBuf;
+
+    /// A synthetic app image: valid SP word + the 27-entry table embedded.
+    fn table_image(dir: &std::path::Path) -> PathBuf {
+        let mut app = vec![0xFFu8; 16384];
+        app[0..4].copy_from_slice(&0x2000_0800u32.to_le_bytes());
+        let mut off = 0x100usize;
+        for f in FOCALS {
+            app[off..off + 2].copy_from_slice(&lens_table::select_av(f).to_le_bytes());
+            app[off + 2..off + 4].copy_from_slice(&f.to_le_bytes());
+            off += lens_table::ENTRY_LEN;
+        }
+        let p = dir.join("img.bin");
+        std::fs::write(&p, &app).unwrap();
+        p
+    }
+
+    fn sidecar_json(path: &std::path::Path, av3: Option<u16>, av4: Option<u16>) {
+        let entries: Vec<SidecarEntry> = FOCALS
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| SidecarEntry {
+                select_av: lens_table::select_av(f),
+                focal_mm: f,
+                name: format!("preset {i}"),
+                user_focal_mm: (i == 3).then_some(55),
+                user_select_av: match i {
+                    3 => av3,
+                    4 => av4,
+                    _ => None,
+                },
+            })
+            .collect();
+        let sc = Sidecar {
+            // hash must match: reuse sidecar::image_hash
+            image_sha256: ea9up_core::sidecar::image_hash(&std::fs::read(
+                path.join("img.bin"),
+            )
+            .unwrap()),
+            schema: ea9up_core::sidecar::SCHEMA,
+            entries,
+        };
+        sc.save(&path.join("ea9up.json")).unwrap();
+    }
+
+    #[test]
+    fn patched_image_applies_focal_and_stop_and_keeps_length() {
+        let dir = std::env::temp_dir().join(format!("ea9up-patch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = table_image(&dir);
+        sidecar_json(&dir, Some(6656), None);
+        let patched = patched_image(&img).unwrap();
+        assert_eq!(patched.len(), 16384);
+        // locate() must NOT find the table anymore (entry 3 was patched):
+        // the flash path locates on the raw image, before patched_image
+        assert!(lens_table::locate(&patched).is_err());
+        let off = 0x100 + 3 * lens_table::ENTRY_LEN;
+        assert_eq!(u16::from_le_bytes(patched[off + 2..off + 4].try_into().unwrap()), 55);
+        assert_eq!(u16::from_le_bytes(patched[off..off + 2].try_into().unwrap()), 6656);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patched_image_refuses_duplicate_stops_and_leaves_the_file_alone() {
+        let dir = std::env::temp_dir().join(format!("ea9up-patch-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = table_image(&dir);
+        sidecar_json(&dir, Some(6656), Some(6656));
+        let raw = std::fs::read(&img).unwrap();
+        assert!(patched_image(&img).is_err());
+        assert_eq!(std::fs::read(&img).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

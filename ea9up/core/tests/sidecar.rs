@@ -143,3 +143,14 @@ fn old_sidecar_json_without_new_fields_loads() {
     assert_eq!(loaded.entries[0].user_select_av, None);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn apply_refuses_duplicate_avs_without_touching_the_image() {
+    let (mut app, off) = table_app();
+    let before = app.clone();
+    let mut sc = sidecar();
+    sc.entries[3].user_select_av = Some(6656);
+    sc.entries[4].user_select_av = Some(6656);
+    assert!(sc.apply(&mut app, off).is_err());
+    assert_eq!(app, before);
+}

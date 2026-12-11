@@ -59,3 +59,4 @@ err_permission_macos: "找到了适配器但 macOS 拒绝访问——在 系统�
 err_permission_windows: "找到了适配器但 Windows 拒绝访问——关闭占用该设备的程序后重试，或重新插拔"
 stop_invalid: "档位需为 f 数（4.0 或 1.4；留空 = 原档位）"
 av_duplicate: "档位 %{stop} 与已有档位重复——一个档位只给一个预设专用"
+focal_invalid: "焦距需为 10 到 1000 的整数"

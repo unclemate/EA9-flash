@@ -1,0 +1,14 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/f68654bc4bb4d8d4/out/thiserror-f68654bc4bb4d8d4.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/aserror.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/display.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/var.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/private.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/0d886e90f7bfa39b/out/private.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/f68654bc4bb4d8d4/out/libthiserror-f68654bc4bb4d8d4.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/aserror.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/display.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/var.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/private.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/0d886e90f7bfa39b/out/private.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/f68654bc4bb4d8d4/out/libthiserror-f68654bc4bb4d8d4.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/aserror.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/display.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/var.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/private.rs /home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/0d886e90f7bfa39b/out/private.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/aserror.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/display.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/var.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/thiserror-2.0.21/src/private.rs:
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/0d886e90f7bfa39b/out/private.rs:
+
+# env-dep:OUT_DIR=/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/thiserror/0d886e90f7bfa39b/out

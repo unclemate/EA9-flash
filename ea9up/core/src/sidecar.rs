@@ -24,9 +24,10 @@ pub struct SidecarEntry {
     pub select_av: u16,
     pub focal_mm: u16,
     pub name: String,
-    /// The user's lens for this slot, as typed in the UI.  Slot identity is
-    /// still (select_av, focal_mm) -- this is display metadata and the
-    /// label the user recognizes; it does not rekey the compiled table.
+    /// The user's lens for this slot, as typed in the UI.  Slot identity
+    /// (select_av, focal_mm) stays the stock pair -- but apply() patches
+    /// this value into the table, and the firmware keys its cfg lookups by
+    /// it, so the host must key cfg writes by it too.
     #[serde(default)]
     pub user_focal_mm: Option<u16>,
     /// The user's dial stop for this slot, as a dial code typed as an
@@ -126,9 +127,11 @@ impl Sidecar {
     }
 
     /// Patch every entry's name, user focal and user dial stop into the
-    /// table at `off`; returns the count of entries applied.  Check
-    /// `can_apply` and `validate` first -- apply trusts its caller.
+    /// table at `off`; returns the count of entries applied.  Refuses a
+    /// table whose dial codes collide or leave the grid BEFORE any byte
+    /// changes, so production callers cannot bypass `validate`.
     pub fn apply(&self, app: &mut [u8], off: usize) -> Result<usize> {
+        self.validate()?;
         let mut n = 0;
         for (i, e) in self.entries.iter().enumerate() {
             if e.focal_mm == FOCALS[i] && e.select_av == lens_table::select_av(FOCALS[i]) {
