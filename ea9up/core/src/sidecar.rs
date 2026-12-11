@@ -29,9 +29,57 @@ pub struct SidecarEntry {
     /// label the user recognizes; it does not rekey the compiled table.
     #[serde(default)]
     pub user_focal_mm: Option<u16>,
+    /// The user's dial stop for this slot, as a dial code typed as an
+    /// f-number in the UI.  Slot identity stays the stock pair; this only
+    /// rekeys which dial position selects the preset (must stay unique).
+    #[serde(default)]
+    pub user_select_av: Option<u16>,
 }
 
 impl Sidecar {
+    /// The focal this slot carries once patched: the user's, else stock.
+    pub fn effective_focal(e: &SidecarEntry, idx: usize) -> u16 {
+        e.user_focal_mm.unwrap_or(FOCALS[idx])
+    }
+
+    /// Refuse a table whose dial codes collide or leave the dial grid --
+    /// two slots on one AV would make the later one unreachable, and the
+    /// hw-switch code selects no preset at all.
+    pub fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            let av = e.user_select_av.unwrap_or(lens_table::select_av(FOCALS[i]));
+            if av < 4096 || av == lens_table::HW_SWITCH_AV {
+                return Err(Error::BadImage(format!(
+                    "slot {i}: dial code 0x{av:04X} is not a usable preset AV"
+                )));
+            }
+            if av < 4096 {
+                return Err(Error::BadImage(format!("slot {i}: dial code 0x{av:04X} is below the dial grid")));
+            }
+            if !seen.insert(av) {
+                return Err(Error::BadImage(format!(
+                    "slot {i}: dial code 0x{av:04X} is already claimed by another preset"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// (names, focals, dial stops) that differ from the compiled table --
+    /// the counts a flash report should mention.
+    pub fn applied_counts(&self) -> (usize, usize, usize) {
+        let names = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|&(i, e)| e.name != format!("preset {i}"))
+            .count();
+        let focals = self.entries.iter().filter(|e| e.user_focal_mm.is_some()).count();
+        let stops = self.entries.iter().filter(|e| e.user_select_av.is_some()).count();
+        (names, focals, stops)
+    }
+
     pub fn load(path: &Path) -> Result<Option<Sidecar>> {
         match std::fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw)
@@ -77,13 +125,20 @@ impl Sidecar {
             }
     }
 
-    /// Patch every entry's name into the table at `off`; returns the count.
-    /// Check `can_apply` first -- apply trusts its caller.
+    /// Patch every entry's name, user focal and user dial stop into the
+    /// table at `off`; returns the count of entries applied.  Check
+    /// `can_apply` and `validate` first -- apply trusts its caller.
     pub fn apply(&self, app: &mut [u8], off: usize) -> Result<usize> {
         let mut n = 0;
         for (i, e) in self.entries.iter().enumerate() {
             if e.focal_mm == FOCALS[i] && e.select_av == lens_table::select_av(FOCALS[i]) {
                 lens_table::patch_name(app, off, i, &e.name)?;
+                if let Some(f) = e.user_focal_mm {
+                    lens_table::patch_focal(app, off, i, f)?;
+                }
+                if let Some(av) = e.user_select_av {
+                    lens_table::patch_select_av(app, off, i, av)?;
+                }
                 n += 1;
             }
         }
