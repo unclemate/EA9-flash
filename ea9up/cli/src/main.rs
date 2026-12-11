@@ -86,43 +86,73 @@ fn cmd_check() -> Result<()> {
     Ok(())
 }
 
+/// Validate and apply the sidecar's lens names.  Both flash and write-params
+/// must go through this: write-params compares the image against the INSTALLED
+/// app, and an unpatched image never matches an app that carries names.
+fn patch_image(image_path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    // An exact pseudo-image (recovery bundle) flashes as-is -- it already
+    // contains the cfg region the device must get back.
+    let is_pseudo = bytes.len() == APP_MAX + 4096;
+    let mut patched = bytes.to_vec();
+    if is_pseudo {
+        println!(
+            "flashing a full pseudo-image (recovery bundle) -- cfg region restored with it"
+        );
+        return Ok(patched);
+    }
+    // plain and pseudo images alike must look like EA9 firmware before
+    // a single byte leaves: vector table, size, lens table exactly once
+    ea9up_core::pseudo::validate_app(&patched)?;
+    // Names from the sidecar are re-applied to whatever image is loaded.
+    let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
+    if let Some(sc) = Sidecar::load(&sidecar_path)? {
+        let hash = image_hash(bytes);
+        let off = ea9up_core::lens_table::locate(&patched)?;
+        if sc.can_apply(&hash, &patched) {
+            let n = sc.apply(&mut patched, off)?;
+            println!("re-applied {n} lens names from {}", sidecar_path.display());
+        } else {
+            // silent drift would flash names the user believes are in
+            return Err(Error::Refused(format!(
+                "sidecar {} does not match this image (hash/schema drift) \
+                 -- rebuild it with `names` before flashing",
+                sidecar_path.display()
+            )));
+        }
+    }
+    Ok(patched)
+}
+
 fn cmd_flash(args: &[String]) -> Result<()> {
     let image_path = args.first().ok_or_else(|| {
         Error::Refused("flash needs an image path".into())
     })?;
     let manifest_path = flag_value(args, "--manifest").map(PathBuf::from);
+    let raw = args.iter().any(|a| a == "--raw");
     let bytes = read_image(image_path)?;
-    let hash = image_hash(&bytes);
 
-    // An exact pseudo-image (recovery bundle) flashes as-is -- it already
-    // contains the cfg region the device must get back.
-    let is_pseudo = bytes.len() == APP_MAX + 4096;
-    let mut patched = bytes.clone();
-    if is_pseudo {
-        println!(
-            "flashing a full pseudo-image (recovery bundle) -- cfg region restored with it"
-        );
-    } else {
-        // plain and pseudo images alike must look like EA9 firmware before
-        // a single byte leaves: vector table, size, lens table exactly once
-        ea9up_core::pseudo::validate_app(&patched)?;
-        // Names from the sidecar are re-applied to whatever image is loaded.
-        let sidecar_path = Path::new(image_path).with_file_name("ea9up.json");
-        if let Some(sc) = Sidecar::load(&sidecar_path)? {
-            let off = ea9up_core::lens_table::locate(&patched)?;
-            if sc.can_apply(&hash, &patched) {
-                let n = sc.apply(&mut patched, off)?;
-                println!("re-applied {n} lens names from {}", sidecar_path.display());
-            } else {
-                // silent drift would flash names the user believes are in
-                return Err(Error::Refused(format!(
-                    "sidecar {} does not match this image (hash/schema drift) \
-                     -- rebuild it with `names` before flashing",
-                    sidecar_path.display()
-                )));
-            }
+    let patched = if raw {
+        // STOCK images: no modded lens-table layout to find, no sidecar.
+        // Keep the two checks that guard against garbage: size and the
+        // initial stack pointer.
+        let app = bytes.to_vec();
+        if app.len() < 4096 {
+            return Err(ea9up_core::Error::BadImage(format!(
+                "image is {} bytes -- too small to be EA9 firmware",
+                app.len()
+            )));
         }
-    }
+        let sp = u32::from_le_bytes(app[0..4].try_into().unwrap());
+        if !(0x2000_0000..=0x2000_4000).contains(&sp) {
+            return Err(ea9up_core::Error::BadImage(format!(
+                "first word 0x{sp:08X} is not a valid initial stack pointer"
+            )));
+        }
+        println!("raw flash: stock image, lens-table and sidecar checks skipped");
+        app
+    } else {
+        patch_image(image_path, &bytes)?
+    };
 
     let mut p = open_device()?;
     let installed = p.check()?;
@@ -226,7 +256,7 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
                 .into(),
         ));
     }
-    let app = read_image(image_path)?;
+    let app = patch_image(image_path, &read_image(image_path)?)?;
     let bundle_dir = bundle_dir()?;
 
     // Pass 1: read, merge, save the bundle, flash.
@@ -419,7 +449,7 @@ fn cmd_verify(args: &[String]) -> Result<()> {
     let image_path = args
         .first()
         .ok_or_else(|| Error::Refused("verify needs an image path".into()))?;
-    let app = read_image(image_path)?;
+    let app = patch_image(image_path, &read_image(image_path)?)?;
     let mut p = open_device()?;
     let st = pipeline::read_device(&mut p)?;
     let expected: Vec<(u32, CfgValue)> = ea9up_core::cfg::decode_region(&st.cfg)
