@@ -931,6 +931,13 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut just_opened = false;
+                    if ui.button(t!("about")).clicked() {
+                        self.show_about = !self.show_about;
+                        // the same click must not count as an outside click
+                        just_opened = self.show_about;
+                    }
+                    about_just_opened = just_opened;
                     if ui
                         .button(if self.dark { t!("light_mode") } else { t!("dark_mode") })
                         .clicked()
@@ -944,13 +951,6 @@ impl eframe::App for App {
                         rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
                         log::info!("language -> {}", if self.lang_zh { "zh" } else { "en" });
                     }
-                    let mut just_opened = false;
-                    if ui.button(t!("about")).clicked() {
-                        self.show_about = !self.show_about;
-                        // the same click must not count as an outside click
-                        just_opened = self.show_about;
-                    }
-                    about_just_opened = just_opened;
                 });
             });
         });
@@ -976,6 +976,7 @@ impl eframe::App for App {
                     };
                     ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
+                    ui.label(concat!("v", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0_f32);
                     ui.label("玛特大叔");
                     ui.hyperlink_to("https://github.com/unclemate", "https://github.com/unclemate");
@@ -1014,7 +1015,7 @@ impl eframe::App for App {
         // includes the top margin, so add only the bottom margin.  A small
         // dead-band keeps the loop from oscillating; setting InnerSize
         // re-lays out and converges.
-        let want_w = (self.content_w + 16.0_f32).round();
+        let want_w = (self.content_w + 32.0_f32).round();
         let want = (self.content_h + 16.0_f32).round();
         if self.content_h > 0.0 {
             let (cur_w, cur_h) = ctx.input(|i| (i.screen_rect.width(), i.screen_rect.height()));
