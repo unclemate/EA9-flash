@@ -233,6 +233,7 @@ pub struct App {
     /// last frame's rendered content height -- drives the window-height
     /// auto-fit (no dead space below, nothing clipped)
     content_h: f32,
+    content_w: f32,
 }
 
 impl App {
@@ -288,6 +289,7 @@ impl App {
             logo_tex: None,
             poll_at: Instant::now(),
             content_h: 0.0,
+            content_w: 0.0,
         };
         app
     }
@@ -993,26 +995,32 @@ impl eframe::App for App {
             // no ScrollArea: it culls off-viewport layout, so min_rect would
             // under-measure and the auto-fit below would clip the bottom.
             // The content is fixed-height; the window resizes to fit it.
-            self.device_section(ui);
-            ui.add_space(16.0);
-            self.params_section(ui);
-            ui.add_space(16.0);
-            self.flash_section(ui, ctx);
-            // min_rect here is the panel's FULL available rect (egui
-            // pre-fills it), so measure the layout cursor instead -- it
-            // sits just below the last drawn widget, top margin included
-            self.content_h = ui.cursor().top();
+            // Width: a child UI's min_rect bounds only what it drew, so
+            // the sections drawn in one report their widest row.
+            let mut measurer = ui.new_child(
+                egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()),
+            );
+            self.device_section(&mut measurer);
+            measurer.add_space(16.0);
+            self.params_section(&mut measurer);
+            measurer.add_space(16.0);
+            self.flash_section(&mut measurer, ctx);
+            // the cursor measurement includes the top margin, so the
+            // auto-fit below adds only the bottom margin
+            self.content_h = measurer.cursor().top();
+            self.content_w = measurer.min_rect().width();
         });
         // auto-fit the window to the content: the cursor measurement
         // includes the top margin, so add only the bottom margin.  A small
         // dead-band keeps the loop from oscillating; setting InnerSize
         // re-lays out and converges.
+        let want_w = (self.content_w + 16.0_f32).round();
         let want = (self.content_h + 16.0_f32).round();
         if self.content_h > 0.0 {
-            let cur = ctx.input(|i| i.screen_rect.height());
-            if (cur - want).abs() > 2.0 {
+            let (cur_w, cur_h) = ctx.input(|i| (i.screen_rect.width(), i.screen_rect.height()));
+            if (cur_w - want_w).abs() > 2.0 || (cur_h - want).abs() > 2.0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                    504.0_f32, want,
+                    want_w, want,
                 )));
             }
         }
@@ -1281,14 +1289,6 @@ impl App {
                     h.col(|ui| { ui.strong(t!("col_focal")); });
                     h.col(|ui| { ui.strong(t!("col_name")); });
                     h.col(|ui| { ui.strong(t!("col_xpd")); });
-                    h.col(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(t!("col_scale"));
-                            if ui.small_button("?").clicked() {
-                                self.scale_help = !self.scale_help;
-                            }
-                        });
-                    });
                 })
                 .body(|mut body| {
                     let filter = self.only_with_data;
@@ -1326,13 +1326,6 @@ impl App {
                                 ui.add_enabled(
                                     !locked,
                                     egui::TextEdit::singleline(&mut row.xpd)
-                                        .desired_width(70.0),
-                                );
-                            });
-                            r.col(|ui| {
-                                ui.add_enabled(
-                                    !locked,
-                                    egui::TextEdit::singleline(&mut row.scale)
                                         .desired_width(70.0),
                                 );
                             });
