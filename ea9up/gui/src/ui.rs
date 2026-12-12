@@ -644,6 +644,11 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 impl eframe::App for App {
+    // eframe default is a hardcoded dark gray; follow the active theme instead
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = if self.dark { DARK_BG } else { LIGHT_BG };
+        c.to_normalized_gamma_f32()
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // closing mid-write loses the verification step -- cancel the close
         // while any device operation is running
@@ -737,7 +742,7 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32).fill(ctx.style().visuals.panel_fill)).show(ctx, |ui| {
             // no ScrollArea: it culls off-viewport layout, so min_rect would
             // under-measure and the auto-fit below would clip the bottom.
             // The content is fixed-height; the window resizes to fit it.
