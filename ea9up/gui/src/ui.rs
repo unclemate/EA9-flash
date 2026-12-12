@@ -164,6 +164,8 @@ pub struct App {
     /// last flash verified -- keeps the bar pinned at 100% until the next one
     flash_ok: bool,
     scale_help: bool,
+    /// show only rows that carry any data (name/xpd/scale)
+    only_with_data: bool,
     /// true once the help window has rendered at least one frame -- the
     /// click that OPENED it must not immediately close it
     scale_help_settled: bool,
@@ -220,6 +222,7 @@ impl App {
             progress: 0.0,
             flash_ok: false,
             scale_help: false,
+            only_with_data: false,
             scale_help_settled: false,
             last_error: None,
             rows,
@@ -909,6 +912,13 @@ impl App {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
             ui.add_space(4.0);
             let locked = self.locked();
+            let any_data = self
+                .rows
+                .iter()
+                .any(|r| !(r.name.trim().is_empty() && r.xpd.trim().is_empty() && r.scale.trim().is_empty()));
+            if !any_data {
+                self.only_with_data = false;
+            }
             ui.horizontal(|ui| {
                 ui.label(t!("hw_version"));
                 for (label, v) in [("v1", 1_u32), ("v2", 2)] {
@@ -921,6 +931,17 @@ impl App {
                         log::info!("hardware version -> v{v}");
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            any_data,
+                            egui::Checkbox::new(&mut self.only_with_data, t!("only_with_data")),
+                        )
+                        .changed()
+                    {
+                        log::info!("only-with-data -> {}", self.only_with_data);
+                    }
+                });
             });
             ui.add_space(4.0);
             // FIXED height: every pixel budget guessed from the viewport
@@ -955,7 +976,15 @@ impl App {
                     });
                 })
                 .body(|mut body| {
+                    let filter = self.only_with_data;
                     for row in self.rows.iter_mut() {
+                        if filter
+                            && row.name.trim().is_empty()
+                            && row.xpd.trim().is_empty()
+                            && row.scale.trim().is_empty()
+                        {
+                            continue;
+                        }
                         body.row(26.0_f32, |mut r| {
                             r.col(|ui| {
                                 ui.add_enabled(
