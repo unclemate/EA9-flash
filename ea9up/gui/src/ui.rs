@@ -677,10 +677,12 @@ impl eframe::App for App {
                     {
                         self.dark = !self.dark;
                         ctx.set_visuals(visuals(self.dark));
+                        log::info!("theme -> {}", if self.dark { "dark" } else { "light" });
                     }
                     if ui.button(if self.lang_zh { "English" } else { "中文" }).clicked() {
                         self.lang_zh = !self.lang_zh;
                         rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
+                        log::info!("language -> {}", if self.lang_zh { "zh" } else { "en" });
                     }
                     let mut just_opened = false;
                     if ui.button(t!("about")).clicked() {
@@ -780,7 +782,10 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled(!self.locked(), egui::Button::new(t!("rescan")))
                         .clicked()
-                        .then(|| self.cmd_tx.send(Command::Rescan).ok());
+                        .then(|| {
+                            log::info!("rescan requested");
+                            self.cmd_tx.send(Command::Rescan).ok()
+                        });
                 });
             });
             if self.version.is_none() && matches!(self.phase, Phase::Idle) {
@@ -802,6 +807,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
+                        log::info!("image picked: {}", p.display());
                         self.image_path = Some(p.clone());
                         self.sidecar_path = Some(p.with_file_name("ea9up.json"));
                         self.manifest_path =
@@ -823,6 +829,7 @@ impl App {
                     .clicked()
                 {
                     if let Some(p) = rfd::FileDialog::new().add_filter("json", &["json"]).pick_file() {
+                        log::info!("manifest picked: {}", p.display());
                         self.manifest_path = Some(p);
                     }
                 }
@@ -911,6 +918,7 @@ impl App {
                     {
                         self.hw_sel = v;
                         self.hw_edited = true;
+                        log::info!("hardware version -> v{v}");
                     }
                 }
             });
@@ -997,6 +1005,7 @@ impl App {
             egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
         );
         if flash_clicked.clicked() {
+            log::info!("flash clicked: image {:?}, manifest {:?}", self.image_path, self.manifest_path);
             // one button: flash the image, then write the table's
             // names/exit pupils -- save the table FIRST so the
             // flashed sidecar patches match the cfg written, and
@@ -1123,6 +1132,9 @@ impl App {
             return;
         }
         self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
+        if self.last_error.is_none() {
+            log::info!("sidecar saved: {}", sc_path.display());
+        }
     }
 
     /// Validate the table and turn it into cfg changes -- empty when the

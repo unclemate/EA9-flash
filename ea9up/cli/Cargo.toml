@@ -10,3 +10,5 @@ path = "src/main.rs"
 [dependencies]
 ea9up-core = { path = "../core" }
 sha2 = "0.10"
+log = "0.4"
+env_logger = "0.11"

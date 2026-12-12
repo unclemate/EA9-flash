@@ -13,12 +13,14 @@ use ea9up_core::pseudo::{start_version, Manifest};
 use ea9up_core::sidecar::{self, Sidecar};
 use ea9up_core::transport_hid;
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = init_logging(args);
     match run(&args) {
         Ok(()) => {}
         Err(e) => {
@@ -26,6 +28,51 @@ fn main() {
             exit(1);
         }
     }
+}
+
+/// Strip `--log-level <lvl>` / `--log-level=<lvl>` from args and init
+/// env_logger with it (default DEBUG in debug builds, INFO in release;
+/// RUST_LOG overrides the level when no flag is given).
+fn init_logging(args: Vec<String>) -> Vec<String> {
+    let mut level: Option<String> = None;
+    let mut rest = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            level = Some(a);
+            skip = false;
+        } else if let Some(v) = a.strip_prefix("--log-level=") {
+            level = Some(v.to_string());
+        } else if a == "--log-level" {
+            skip = true;
+        } else {
+            rest.push(a);
+        }
+    }
+    // debug build -> DEBUG, release build -> INFO; by default only the
+    // ea9up crates log (the trailing `off` silences third-party crates)
+    let default_level = if cfg!(debug_assertions) { "debug" } else { "info" };
+    let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        format!("ea9up_core={default_level},ea9up_cli={default_level},ea9up_gui={default_level},off"),
+    ));
+    if let Some(l) = level {
+        b.parse_filters(&l);
+    }
+    b.format(|buf, rec| {
+        let (file, line) = (
+            rec.file().unwrap_or("?").trim_end_matches(".rs"),
+            rec.line().unwrap_or(0),
+        );
+        writeln!(
+            buf,
+            "[{}] {:5} [{file}:{line}] {}",
+            buf.timestamp(),
+            rec.level(),
+            rec.args()
+        )
+    })
+    .init();
+    rest
 }
 
 fn usage() -> ! {
@@ -38,7 +85,8 @@ fn usage() -> ! {
          \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <focal>:<value>\n\
          \x20            --name <focal>:<name>  --scale <focal>:<value> (0 clears)\n\
          \x20 names <image> [--set <idx>=<name>] [--focal <idx>=<mm>] [--stop <idx>=<F>]\n\
-         \x20   edit the sidecar's lens names, focals and dial stops"
+         \x20   edit the sidecar's lens names, focals and dial stops\n\
+         \x20 global: --log-level <error|warn|info|debug|trace>  (default: DEBUG in debug builds, INFO in release)"
     );
     exit(2);
 }
@@ -56,6 +104,7 @@ fn run(args: &[String]) -> Result<()> {
 }
 
 fn open_device() -> Result<BootProto<transport_hid::HidTransport>> {
+    log::debug!("opening HID device {:04X}:{:04X}", VID, PID);
     Ok(BootProto::new(transport_hid::open(VID, PID)?))
 }
 
@@ -162,6 +211,7 @@ fn cmd_flash(args: &[String]) -> Result<()> {
 
     let mut p = open_device()?;
     let installed = p.check()?;
+    log::info!("device reports firmware {}.{}.{}", installed.0, installed.1, installed.2);
     let manifest = match &manifest_path {
         Some(m) => {
             let mf = Manifest::load(m)?;
@@ -171,6 +221,7 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         None => None,
     };
     let installed_app = p.dump(APP_BASE, APP_BYTES)?;
+    log::debug!("dumped app region, {} bytes", installed_app.len());
     let image_matches_installed = installed_app.starts_with(&patched)
         && installed_app[patched.len()..].iter().all(|&b| b == 0x00 || b == 0xFF);
     let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
@@ -180,6 +231,7 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     // stream the whole app span padded with 0xFF: the erase follows the
     // written bytes, so an unpadded image would leave the previous bigger
     // build's tail behind -- exactly what `verify` then rejects
+    log::info!("streaming {} bytes to 0x{APP_BASE:08X}", APP_BYTES);
     p.stream(&{
         let mut v = patched.clone();
         v.resize(APP_BYTES as usize, 0xFF);
