@@ -23,36 +23,68 @@ const STOPS: [&str; 27] = [
     "f/25", "f/29",
 ];
 
+/// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
+/// Nominal labels only: the raw AV grid value 2^(n/6) would show 3.66
+/// for f/3.5 and 28.5 for f/29.
+fn stop_label(av: u16) -> String {
+    for s in STOPS {
+        if let Ok(f) = s.trim_start_matches("f/").parse::<f64>() {
+            if lens_table::av_from_f_number(f) == av {
+                return s.trim_start_matches("f/").to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub enum Command {
-    Rescan,
     /// Presence check while connected: version only, no cfg dump -- must
     /// not clobber a table the user is editing.
     Ping,
+    /// Full rescan: version + cfg, plus the slot table per `TableHint`.
+    Rescan { table: TableHint },
     /// Flash the image, then write the table's names/exit pupils to the
     /// device -- one button, two verified passes.
     FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange> },
 }
 
+/// How the worker should obtain the slot->av/focal table this rescan
+pub enum TableHint {
+    /// located via the local raw image -- one short read
+    Addr(u32),
+    /// scan the flash window structurally (several chunked reads)
+    Scan,
+    /// the GUI already holds a trusted table -- skip reading entirely
+    Skip,
+}
+
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)>, slot_focals: Option<Vec<(u16, u16)>> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
+    /// connect-phase read progress (0..1): check -> table -> cfg
+    ReadProgress(f32),
     ReplugWait,
+    /// the write-params pass started -- its progress/replug texts differ
+    WritePhase,
     FlashDone,
     VerifiedOk { version: (u8, u8, u8) },
     /// Write-params pass verified -- no flash bar to pin at 100%.
     WriteDone { version: (u8, u8, u8) },
-    /// Connected, version refreshed -- no table data, so nothing to clobber.
-    Connected { version: (u8, u8, u8) },
+    /// Connected, version refreshed.  `reading` = a full cfg/table read is
+    /// following (fresh rescan); false = a mere presence ping.
+    Connected { version: (u8, u8, u8), reading: bool },
     Failed(String),
     Busy,
 }
 
 pub struct RowEdit {
     user_focal: String,
+    stop: String,
     name: String,
     xpd: String,
+    scale: String,
 }
 
 enum Phase {
@@ -100,9 +132,14 @@ fn card<R>(ui: &mut egui::Ui, dark: bool, body: impl FnOnce(&mut egui::Ui) -> R)
         .inner
 }
 
-/// The bundled logo (a 128px PNG distilled from logo.webp), decoded once.
-pub fn logo_image() -> egui::ColorImage {
-    let png = include_bytes!("../assets/logo.png");
+/// The bundled 128px logos, decoded once: the stock dark glyph for light
+/// surfaces, and a light glyph for dark ones (dark card / dark OS theme).
+pub fn logo_image(light_glyph: bool) -> egui::ColorImage {
+    let png: &[u8] = if light_glyph {
+        include_bytes!("../assets/logo-light.png")
+    } else {
+        include_bytes!("../assets/logo.png")
+    };
     let img = image::load_from_memory(png).expect("bundled logo.png is valid");
     let img = img.to_rgba8();
     egui::ColorImage::from_rgba_unmultiplied(
@@ -145,21 +182,58 @@ pub struct App {
     progress: f32,
     /// last flash verified -- keeps the bar pinned at 100% until the next one
     flash_ok: bool,
+    scale_help: bool,
+    /// show only rows that carry any data (name/xpd/scale)
+    only_with_data: bool,
+    /// true once the help window has rendered at least one frame -- the
+    /// click that OPENED it must not immediately close it
+    scale_help_settled: bool,
     last_error: Option<String>,
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
     image_path: Option<PathBuf>,
     manifest_path: Option<PathBuf>,
     device_lens: Option<u8>,
+    device_hw: Option<u32>,
+    /// the picked hardware version and whether the user has picked it --
+    /// rescan seeds the radio until then
+    hw_sel: u32,
+    hw_edited: bool,
     device_journal: Option<Vec<(u16, u16)>>,
-    device_names: Vec<(u16, String)>,
+    /// the next Params reply comes from a fresh connection: seed the
+    /// table OVERWRITE-style so it shows the ring's real config
+    fresh_connect: bool,
+    /// the params-write pass is running (second round): pick its texts
+    write_pass: bool,
+    /// the device's live lens table: (select_av, focal) per slot, read at
+    /// connect -- the journal's key source when the host writes xpd
+    slot_table: Option<Vec<(u16, u16)>>,
+    /// the flashed table may differ from the cached one (just flashed)
+    table_dirty: bool,
+    /// connected but the cfg/table read is still in flight
+    reading_cfg: bool,
+    /// real progress of the in-flight cfg read, 0..1
+    read_progress: f32,
+    /// when the last cfg read succeeded -- drives the transient note
+    cfg_ok_at: Option<std::time::Instant>,
+    /// the flash pass is in its post-replug verification
+    verifying: bool,
+    /// the write pass is in its post-replug verification
+    write_verifying: bool,
+    /// flash start awaits the user's confirmation in the dialog
+    confirm_flash: bool,
     lang_zh: bool,
     dark: bool,
     show_about: bool,
-    logo_tex: Option<egui::TextureHandle>,
+    /// cached about-dialog logo, keyed by glyph variant
+    logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
     /// second so plugging the EA9 fills the table without a manual rescan
     poll_at: Instant,
+    /// last frame's rendered content height -- drives the window-height
+    /// auto-fit (no dead space below, nothing clipped)
+    content_h: f32,
+    content_w: f32,
 }
 
 impl App {
@@ -177,29 +251,60 @@ impl App {
         std::thread::spawn(move || worker(cmd_rx, worker_tx));
         let rows = FOCALS
             .iter()
-            .map(|f| RowEdit { user_focal: f.to_string(), name: String::new(), xpd: String::new() })
+            .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
-        let _ = cc;
-        App {
+        let app = App {
             rx,
             cmd_tx,
             phase: Phase::Idle,
             version: None,
             progress: 0.0,
             flash_ok: false,
+            scale_help: false,
+            only_with_data: false,
+            scale_help_settled: false,
             last_error: None,
             rows,
             sidecar_path: None,
             image_path: None,
             manifest_path: None,
             device_lens: None,
+            device_hw: None,
+            hw_sel: 2,
+            hw_edited: false,
             device_journal: None,
-            device_names: Vec::new(),
+            fresh_connect: false,
+            write_pass: false,
+            slot_table: None,
+            table_dirty: false,
+            reading_cfg: false,
+            read_progress: 0.0,
+            cfg_ok_at: None,
+            verifying: false,
+            write_verifying: false,
+            confirm_flash: false,
             lang_zh: true,
             dark: true,
             show_about: false,
             logo_tex: None,
             poll_at: Instant::now(),
+            content_h: 0.0,
+            content_w: 0.0,
+        };
+        app
+    }
+
+    fn table_addr(&self) -> Option<u32> {
+        self.image_path.as_deref().and_then(table_addr)
+    }
+
+    fn table_hint(&self) -> TableHint {
+        if self.slot_table.is_some() && !self.table_dirty {
+            TableHint::Skip
+        } else if let Some(a) = self.table_addr() {
+            TableHint::Addr(a)
+        } else {
+            TableHint::Scan
         }
     }
 
@@ -210,32 +315,120 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, journal, names } => {
+                Msg::Params { version, lens, hw, journal, names, scales, slot_focals } => {
+                    self.reading_cfg = false;
+                    self.cfg_ok_at = Some(std::time::Instant::now());
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
                     // device has no calibration for stay blank.  Only blank
                     // cells are seeded -- a Params arriving while the user is
                     // typing (queued rescans, a replug) must not erase input.
-                    if let Some(j) = &journal {
+                    // the device's cfg tables are keyed by the FOCAL THE
+                    // FIRMWARE TABLE CARRIES, which a sidecar may have
+                    // patched -- seed by each row's effective focal
+                    // the device's own lens table is the slot->focal truth:
+                    // apply it first so cfg keys (which the firmware keys by
+                    // focal) line up with the dial slots they belong to
+                    if let Some(sf) = &slot_focals {
                         for (i, row) in self.rows.iter_mut().enumerate() {
-                            if row.xpd.trim().is_empty() {
-                                row.xpd = ea9up_core::cfg::journal_get(j, FOCALS[i])
-                                    .map(|v| v.to_string())
-                                    .unwrap_or_default();
+                            if let Some(&(av, f)) = sf.get(i) {
+                                if (10..=1000).contains(&f) {
+                                    row.user_focal = f.to_string();
+                                    row.stop = stop_label(av);
+                                }
                             }
                         }
                     }
-                    for (f, n) in &names {
-                        if let Some(i) = FOCALS.iter().position(|&f2| f2 == *f) {
-                            self.rows[i].name = n.clone();
+                    if slot_focals.is_some() {
+                        self.slot_table = slot_focals.clone();
+                        self.table_dirty = false;
+                    }
+                    let effs: Vec<u16> = self
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            r.user_focal
+                                .trim()
+                                .parse::<u16>()
+                                .ok()
+                                .filter(|f| (10..=1000).contains(f) && *f != FOCALS[i])
+                                .unwrap_or(FOCALS[i])
+                        })
+                        .collect();
+                    // a fresh connection seeds the table OVERWRITE-style so
+                    // the params bar shows the ring's real config; later
+                    // refreshes (queued rescans, a replug poll) seed
+                    // blank-cells-only so user input is never erased
+                    let fresh = std::mem::take(&mut self.fresh_connect);
+                    // on a fresh connect, match the table's density to the
+                    // device: data present -> collapsed view, none -> full
+                    if fresh {
+                        self.only_with_data =
+                            !names.is_empty() || !scales.is_empty() || journal.is_some();
+                    }
+                    // per-row journal key: the slot's dial select_av
+                    let avs: Vec<u16> = (0..self.rows.len())
+                        .map(|i| {
+                            slot_focals
+                                .as_ref()
+                                .and_then(|sf| sf.get(i))
+                                .map(|&(av, _)| av)
+                                .unwrap_or_else(|| lens_table::select_av(FOCALS[i]))
+                        })
+                        .collect();
+                    let dev_scale = |f: u16| {
+                        scales.iter().find(|&&(k, _)| k == f).map(|&(_, v)| v)
+                    };
+                    let dev_xpd = |av: u16| {
+                        journal.as_ref().and_then(|j| ea9up_core::cfg::journal_get(j, av))
+                    };
+                    let dev_name = |f: u16| {
+                        names.iter().find(|&&(k, _)| k == f).map(|(_, n)| n.clone())
+                    };
+                    // a fresh refresh OVERWRITES cells the device has values
+                    // for, but never blanks a cell the device lacks -- the
+                    // table is the write authority, and a display refresh
+                    // (which races the user's typing) must not erase input
+                    for (i, row) in self.rows.iter_mut().enumerate() {
+                        let f = effs[i];
+                        if fresh {
+                            if let Some(v) = dev_xpd(avs[i]) {
+                                row.xpd = v.to_string();
+                            }
+                            if let Some(n) = dev_name(f) {
+                                row.name = n;
+                            }
+                            if let Some(v) = dev_scale(f) {
+                                row.scale = v.to_string();
+                            }
+                        } else {
+                            if row.xpd.trim().is_empty() {
+                                row.xpd =
+                                    dev_xpd(avs[i]).map(|v| v.to_string()).unwrap_or_default();
+                            }
+                            if row.name.trim().is_empty() {
+                                row.name = dev_name(f).unwrap_or_default();
+                            }
+                            if row.scale.trim().is_empty() {
+                                row.scale =
+                                    dev_scale(f).map(|v| v.to_string()).unwrap_or_default();
+                            }
                         }
                     }
-                    self.device_names = names;
                     self.device_journal = journal;
+                    self.device_hw = hw;
+                    // the radio follows the device until the user picks one;
+                    // an unset row means the firmware default (2)
+                    if !self.hw_edited {
+                        self.hw_sel = hw.unwrap_or(2);
+                    }
                     self.phase = Phase::Idle;
                 }
                 Msg::NoDevice => {
+                    self.reading_cfg = false;
+                    self.cfg_ok_at = None;
                     self.version = None;
                     self.phase = Phase::Idle;
                 }
@@ -244,35 +437,66 @@ impl App {
                     self.phase = Phase::Idle;
                     self.last_error = Some(t!("multi_device_hint").to_string());
                 }
+                Msg::ReadProgress(f) => {
+                    self.read_progress = f.clamp(0.0, 1.0);
+                }
                 Msg::Progress(p) => {
                     self.progress = p;
                     self.phase = Phase::Working;
                 }
                 Msg::ReplugWait => {
                     self.progress = 0.0;
+                    self.write_verifying = true;
                     self.phase = Phase::Replug;
+                }
+                // after the replug, this pass's progress is verification
+                Msg::WritePhase => {
+                    self.write_pass = true;
+                    self.write_verifying = false;
+                    self.verifying = false;
+                    // restart the bar for the second pass -- the previous
+                    // round's 100% must not bleed into this phase's label
+                    self.progress = 0.0;
                 }
                 Msg::FlashDone => {
                     self.progress = 0.0;
+                    self.write_pass = false;
+                    self.verifying = true;
                     self.phase = Phase::Flashed;
                 }
                 Msg::VerifiedOk { version } => {
-                    self.version = Some(version);
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                     self.flash_ok = true;
                     self.progress = 1.0;
                     self.phase = Phase::Idle;
+                    self.verifying = false;
                     self.last_error = None;
                 }
                 Msg::WriteDone { version } => {
-                    self.version = Some(version);
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                     self.phase = Phase::Idle;
                     self.last_error = None;
+                    self.flash_ok = true;
+                    self.write_pass = false;
+                    // verify passed = flash done: re-read the ring's cfg and
+                    // show it in the params bar (overwrite-seed)
+                    self.fresh_connect = true;
+                    let _ = self.cmd_tx.send(Command::Rescan { table: self.table_hint() });
                 }
-                Msg::Connected { version } => {
-                    self.version = Some(version);
+                Msg::Connected { version, reading } => {
+                    self.reading_cfg = reading;
+                    self.read_progress = if reading { 0.05 } else { 0.0 };
+                    // a boot-transient check can answer 0.0.0 -- never latch
+                    // it, or the poll drops to Ping and the table never loads
+                    self.version = if version == (0, 0, 0) { None } else { Some(version) };
                 }
                 Msg::Failed(e) => {
+                    self.reading_cfg = false;
+                    self.cfg_ok_at = None;
                     self.phase = Phase::Idle;
+                    self.write_pass = false;
+                    self.write_verifying = false;
+                    self.verifying = false;
                     self.last_error = Some(e);
                 }
                 Msg::Busy => {}
@@ -306,7 +530,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     p.set_timeout(1000);
                     match p.check() {
                         Ok(version) => {
-                            let _ = tx.send(Msg::Connected { version });
+                            let _ = tx.send(Msg::Connected { version, reading: false });
                         }
                         Err(_) => {
                             let _ = tx.send(Msg::NoDevice);
@@ -314,7 +538,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     }
                 }
             },
-            Command::Rescan => match open() {
+            Command::Rescan { table } => match open() {
                 Err(Error::NoDevice) => {
                     let _ = tx.send(Msg::NoDevice);
                 }
@@ -330,8 +554,79 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                         cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize)?);
                         Ok(cfg)
                     };
-                    match p.check().and_then(|v| Ok((v, cfg_of(&mut p)?))) {
+                    let version = match p.check() {
+                        Ok(v) => v,
+                        Err(e) => {
+                            report(&tx, &e);
+                            continue;
+                        }
+                    };
+                    if version == (0, 0, 0) {
+                        let _ = tx.send(Msg::NoDevice);
+                        continue;
+                    }
+                    // phase 1: connected -- tell the UI before the slow reads
+                    let _ = tx.send(Msg::Connected { version, reading: true });
+                    let _ = tx.send(Msg::ReadProgress(0.05));
+                    // the slot table comes from the local image's locate()
+                    // when available; otherwise scan the flash window
+                    // structurally (short chunked reads only)
+                    let slot_focals = match table {
+                        TableHint::Addr(addr) => {
+                            let _ = tx.send(Msg::ReadProgress(0.1));
+                            match p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27) {
+                                Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
+                                    Ok(sf) => Some(sf),
+                                    Err(e) => {
+                                        log::warn!("lens table read implausible, ignored: {e}");
+                                        None
+                                    }
+                                },
+                                Err(e) => {
+                                    log::warn!("lens table dump failed, ignored: {e}");
+                                    None
+                                }
+                            }
+                        }
+                        TableHint::Scan => {
+                            let mut win = Vec::new();
+                            for k in 0..4u32 {
+                                match p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384) {
+                                    Ok(c) => {
+                                        win.extend_from_slice(&c);
+                                        let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
+                                    }
+                                    Err(e) => {
+                                        log::warn!("table scan chunk {k} failed: {e}");
+                                        break;
+                                    }
+                                }
+                            }
+                            match ea9up_core::lens_table::scan(&win) {
+                                Ok(sf) => Some(sf),
+                                Err(e) => {
+                                    log::warn!("lens table scan failed: {e}");
+                                    None
+                                }
+                            }
+                        }
+                        TableHint::Skip => None,
+                    };
+                    match cfg_of(&mut p)
+                        .and_then(|cfg| {
+                            let _ = tx.send(Msg::ReadProgress(0.95));
+                            Ok((version, cfg))
+                        })
+                    {
                     Ok((version, cfg)) => {
+                        let names = ea9up_core::cfg::decode_names(&cfg);
+                        let scales = ea9up_core::cfg::decode_scales(&cfg);
+                        log::info!(
+                            "connected: firmware {}.{}.{} -- cfg read: {} name(s) {:?}, {} scale(s) {:?}",
+                            version.0, version.1, version.2,
+                            names.len(), names,
+                            scales.len(), scales,
+                        );
                         let _ = tx.send(Msg::Params {
                             version,
                             lens: ea9up_core::cfg::decode_region(&cfg)
@@ -348,7 +643,16 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                     CfgValue::Journal(j) => Some(j),
                                     _ => None,
                                 }),
-                            names: ea9up_core::cfg::decode_names(&cfg),
+                            names,
+                            scales,
+                            slot_focals,
+                            hw: ea9up_core::cfg::decode_region(&cfg)
+                                .into_iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_HW)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::U32(i) => Some(i),
+                                    _ => None,
+                                }),
                         });
                     }
                     Err(e) => report(&tx, &e),
@@ -357,15 +661,23 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
             },
             Command::FlashAndWrite { path, manifest, changes } => {
                 let _ = tx.send(Msg::Busy);
-                if let Err(e) = do_flash(&path, manifest.as_deref(), &tx, &open) {
-                    report(&tx, &e);
-                    continue;
-                }
-                // the freshly flashed image is the installed one now, so
-                // the write pass matches; nothing to write -> one pass only
-                if !changes.is_empty() {
-                    if let Err(e) = do_write(&path, changes, &tx, &open) {
-                        report(&tx, &e);
+                // patch ONCE; both passes must see the patched image or the
+                // write pass would re-flash the raw file over the patches
+                match patched_image(&path) {
+                    Err(e) => report(&tx, &e),
+                    Ok(patched) => {
+                        if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), &tx, &open, false) {
+                            report(&tx, &e);
+                            continue;
+                        }
+                        // the freshly flashed image is the installed one
+                        // now, so the write pass matches; nothing to write
+                        // -> one pass only
+                        if !changes.is_empty() {
+                            if let Err(e) = do_write(&patched, changes, &tx, &open) {
+                                report(&tx, &e);
+                            }
+                        }
                     }
                 }
             }
@@ -375,12 +687,10 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
 
 type OpenFn = dyn Fn() -> Result<BootProto<transport_hid::HidTransport>> + Send + Sync;
 
-fn do_flash(
-    path: &std::path::Path,
-    manifest_path: Option<&std::path::Path>,
-    tx: &Sender<Msg>,
-    open: &OpenFn,
-) -> Result<()> {
+/// The image as it must reach the flash: sidecar names/focals/dial stops
+/// applied in place.  hash and locate() run on the RAW image -- a patched
+/// image would never relocate its own table.
+fn patched_image(path: &std::path::Path) -> Result<Vec<u8>> {
     let bytes = std::fs::read(path)?;
     let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
     let hash = sha256(&bytes);
@@ -392,16 +702,36 @@ fn do_flash(
         if let Some(sc) = Sidecar::load(&sidecar_path)? {
             let off = lens_table::locate(&patched)?;
             if sc.can_apply(&hash, &patched) {
-                let n = sc.apply(&mut patched, off)?;
-                let _ = n;
+                // apply validates the dial codes itself: no duplicate AV
+                // reaches the flash even from a hand-edited sidecar
+                sc.apply(&mut patched, off)?;
             } else {
                 return Err(Error::Refused(format!(
-                    "sidecar {} does not match this image (hash/schema drift) --                      save the names again to rebuild it before flashing",
+                    "sidecar {} does not match this image (hash/schema drift) -- save the names again to rebuild it before flashing",
                     sidecar_path.display()
                 )));
             }
         }
     }
+    Ok(patched)
+}
+
+/// device flash address of the lens table: locate() it in the RAW image
+/// (patching happens in place, so the offset is the same on device)
+fn table_addr(image_path: &std::path::Path) -> Option<u32> {
+    let bytes = std::fs::read(image_path).ok()?;
+    let off = ea9up_core::lens_table::locate(&bytes).ok()?;
+    Some(ea9up_core::consts::APP_BASE + off as u32)
+}
+
+fn do_flash(
+    patched: &[u8],
+    raw_path: &std::path::Path,
+    manifest_path: Option<&std::path::Path>,
+    tx: &Sender<Msg>,
+    open: &OpenFn,
+    send_verified: bool,
+) -> Result<()> {
     let mut p = open()?;
     let installed = p.check()?;
     let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
@@ -412,7 +742,7 @@ fn do_flash(
     let manifest = match manifest_path {
         Some(mp) => {
             let m = ea9up_core::pseudo::Manifest::load(mp)?;
-            m.verify_hash(path)?;
+            m.verify_hash(raw_path)?;
             Some(m)
         }
         None => None,
@@ -432,40 +762,96 @@ fn do_flash(
     p.stream(&patched)?;
     drop(p);
     let _ = tx.send(Msg::FlashDone);
-    let mut p2 = wait_replug(open)?;
-    pipeline::verify_stream(&mut p2, &patched)?;
-    let version = p2.check()?;
+    let version = verify_after_replug(open, &|p| {
+        pipeline::verify_stream(p, &patched, &|f| {
+            let _ = tx.send(Msg::Progress(f));
+        })
+    })?;
     pump.join().ok();
-    let _ = tx.send(Msg::VerifiedOk { version });
+    if send_verified {
+        let _ = tx.send(Msg::VerifiedOk { version });
+    }
     Ok(())
 }
 
 fn do_write(
-    path: &std::path::Path,
+    app: &[u8],
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
     open: &OpenFn,
 ) -> Result<()> {
-    let app = std::fs::read(path)?;
+    let _ = tx.send(Msg::WritePhase);
     let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
     std::fs::create_dir_all(&bundle_dir)?;
     let expected: Vec<(u32, CfgValue)>;
     {
         let mut p = open()?;
-        let st = pipeline::read_device(&mut p)?;
+        // Safe read: the big app-region dump of read_device wedges the
+        // device into fabricated-reply mode; version from CHECK, cfg from a
+        // short dump, app assumed = the image just flashed (the GUI write
+        // always follows do_flash of this same image)
+        let version = p.check()?;
+        let st = pipeline::DeviceState {
+            version,
+            app: padded(app),
+            cfg: pipeline::dump_cfg(&mut p)?,
+        };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
         expected = ea9up_core::cfg::decode_region(&new_cfg)
             .into_iter()
             .map(|(t, v, _)| (t, v))
             .collect();
-        pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
+        // CRITICAL: START+stream must run on a freshly opened handle --
+        // any READ on the handle before START desyncs the stream and
+        // garbage lands in flash (observed 2026-12-10)
+        drop(p);
+        let mut p = open()?;
+        // stream progress: same pump pattern as the flash pass
+        let (ptx, prx) = mpsc::channel();
+        p.set_progress(Some(Box::new(move |f| {
+            let _ = ptx.send(f);
+        })));
+        let progress_tx = tx.clone();
+        let pump = std::thread::spawn(move || {
+            while let Ok(f) = prx.recv() {
+                let _ = progress_tx.send(Msg::Progress(f));
+            }
+        });
+        pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir)?;
+        drop(p);
+        pump.join().ok();
     }
     let _ = tx.send(Msg::ReplugWait);
-    let mut p2 = wait_replug(open)?;
-    pipeline::verify_write(&mut p2, &padded(&app), &expected, true)?;
-    let version = p2.check()?;
+    let version = verify_after_replug(open, &|p| {
+        pipeline::verify_write(p, &padded(app), &expected, true, &|f| {
+            let _ = tx.send(Msg::Progress(f));
+        })
+    })?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
+}
+
+/// After replug the adapter may enumerate before its app firmware is ready
+/// to answer (slowest on Windows); one failed verify then is not a bad
+/// flash.  Retry Timeouts, reopening each time to resync the reply stream.
+fn verify_after_replug(
+    open: &OpenFn,
+    verify: &dyn Fn(&mut BootProto<transport_hid::HidTransport>) -> Result<()>,
+) -> Result<(u8, u8, u8)> {
+    let mut p = wait_replug(open)?;
+    let mut last = Error::Timeout;
+    for _ in 0..5 {
+        match verify(&mut p).and_then(|_| p.check()) {
+            Ok(v) => return Ok(v),
+            Err(e @ Error::Timeout) => last = e,
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        if let Ok(np) = open() {
+            p = np;
+        }
+    }
+    Err(last)
 }
 
 fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> {
@@ -502,6 +888,11 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 impl eframe::App for App {
+    // eframe default is a hardcoded dark gray; follow the active theme instead
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = if self.dark { DARK_BG } else { LIGHT_BG };
+        c.to_normalized_gamma_f32()
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // closing mid-write loses the verification step -- cancel the close
         // while any device operation is running
@@ -517,7 +908,8 @@ impl eframe::App for App {
         {
             self.poll_at = Instant::now() + Duration::from_secs(1);
             if self.version.is_none() {
-                let _ = self.cmd_tx.send(Command::Rescan);
+                self.fresh_connect = true;
+                let _ = self.cmd_tx.send(Command::Rescan { table: self.table_hint() });
             } else {
                 let _ = self.cmd_tx.send(Command::Ping);
             }
@@ -529,23 +921,16 @@ impl eframe::App for App {
         if !matches!(self.phase, Phase::Idle) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        // the indeterminate reading bar animates only across repaints
+        if self.reading_cfg {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button(if self.dark { t!("light_mode") } else { t!("dark_mode") })
-                        .clicked()
-                    {
-                        self.dark = !self.dark;
-                        ctx.set_visuals(visuals(self.dark));
-                    }
-                    if ui.button(if self.lang_zh { "English" } else { "中文" }).clicked() {
-                        self.lang_zh = !self.lang_zh;
-                        rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
-                    }
                     let mut just_opened = false;
                     if ui.button(t!("about")).clicked() {
                         self.show_about = !self.show_about;
@@ -553,6 +938,19 @@ impl eframe::App for App {
                         just_opened = self.show_about;
                     }
                     about_just_opened = just_opened;
+                    if ui
+                        .button(if self.dark { t!("light_mode") } else { t!("dark_mode") })
+                        .clicked()
+                    {
+                        self.dark = !self.dark;
+                        ctx.set_visuals(visuals(self.dark));
+                        log::info!("theme -> {}", if self.dark { "dark" } else { "light" });
+                    }
+                    if ui.button(if self.lang_zh { "English" } else { "中文" }).clicked() {
+                        self.lang_zh = !self.lang_zh;
+                        rust_i18n::set_locale(if self.lang_zh { "zh" } else { "en" });
+                        log::info!("language -> {}", if self.lang_zh { "zh" } else { "en" });
+                    }
                 });
             });
         });
@@ -563,12 +961,22 @@ impl eframe::App for App {
                 .resizable(false)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    let tex = self
-                        .logo_tex
-                        .get_or_insert_with(|| ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR))
-                    .clone();
+                    let want = self.dark; // dark card -> light glyph
+                    let tex = match &self.logo_tex {
+                        Some((d, t)) if *d == want => t.clone(),
+                        _ => {
+                            let t = ctx.load_texture(
+                                "logo",
+                                logo_image(want),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.logo_tex = Some((want, t.clone()));
+                            t
+                        }
+                    };
                     ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
+                    ui.label(concat!("v", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0_f32);
                     ui.label("玛特大叔");
                     ui.hyperlink_to("https://github.com/unclemate", "https://github.com/unclemate");
@@ -584,13 +992,39 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
-            self.device_section(ui);
-            ui.add_space(16.0);
-            self.flash_section(ui, ctx);
-            ui.add_space(16.0);
-            self.params_section(ui, ctx);
+        egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32).fill(ctx.style().visuals.panel_fill)).show(ctx, |ui| {
+            // no ScrollArea: it culls off-viewport layout, so min_rect would
+            // under-measure and the auto-fit below would clip the bottom.
+            // The content is fixed-height; the window resizes to fit it.
+            // Width: a child UI's min_rect bounds only what it drew, so
+            // the sections drawn in one report their widest row.
+            let mut measurer = ui.new_child(
+                egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()),
+            );
+            self.device_section(&mut measurer);
+            measurer.add_space(16.0);
+            self.params_section(&mut measurer);
+            measurer.add_space(16.0);
+            self.flash_section(&mut measurer, ctx);
+            // the cursor measurement includes the top margin, so the
+            // auto-fit below adds only the bottom margin
+            self.content_h = measurer.cursor().top();
+            self.content_w = measurer.min_rect().width();
         });
+        // auto-fit the window to the content: the cursor measurement
+        // includes the top margin, so add only the bottom margin.  A small
+        // dead-band keeps the loop from oscillating; setting InnerSize
+        // re-lays out and converges.
+        let want_w = (self.content_w + 32.0_f32).round();
+        let want = (self.content_h + 16.0_f32).round();
+        if self.content_h > 0.0 {
+            let (cur_w, cur_h) = ctx.input(|i| (i.screen_rect.width(), i.screen_rect.height()));
+            if (cur_w - want_w).abs() > 2.0 || (cur_h - want).abs() > 2.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    want_w, want,
+                )));
+            }
+        }
     }
 }
 
@@ -615,23 +1049,51 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled(!self.locked(), egui::Button::new(t!("rescan")))
                         .clicked()
-                        .then(|| self.cmd_tx.send(Command::Rescan).ok());
+                        .then(|| {
+                            log::info!("rescan requested");
+                            self.cmd_tx.send(Command::Rescan { table: self.table_hint() }).ok()
+                        });
                 });
             });
             if self.version.is_none() && matches!(self.phase, Phase::Idle) {
                 ui.label(egui::RichText::new(t!("no_device_hint")).weak());
             }
-            ui.label(egui::RichText::new(t!("camera_warning")).weak());
+            if self.reading_cfg {
+                ui.label(egui::RichText::new(t!("reading_cfg")).weak());
+                ui.add(
+                    egui::ProgressBar::new(self.read_progress)
+                        .desired_height(4.0)
+                        .fill(ACCENT),
+                );
+            } else if self
+                .cfg_ok_at
+                .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
+                .unwrap_or(false)
+            {
+                ui.label(
+                    egui::RichText::new(t!("cfg_read_ok"))
+                        .weak()
+                        .color(status_ok(self.dark)),
+                );
+            } else {
+                ui.label(egui::RichText::new(t!("camera_warning")).weak());
+            }
         });
     }
 
-    fn flash_section(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    fn flash_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let dark = self.dark;
         card(ui, dark, |ui| {
-            ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.flash_button(ui);
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
+                        log::info!("image picked: {}", p.display());
                         self.image_path = Some(p.clone());
                         self.sidecar_path = Some(p.with_file_name("ea9up.json"));
                         self.manifest_path =
@@ -653,6 +1115,7 @@ impl App {
                     .clicked()
                 {
                     if let Some(p) = rfd::FileDialog::new().add_filter("json", &["json"]).pick_file() {
+                        log::info!("manifest picked: {}", p.display());
                         self.manifest_path = Some(p);
                     }
                 }
@@ -677,9 +1140,19 @@ impl App {
                         );
                     }
                     if matches!(self.phase, Phase::Replug) {
-                        ui.label(t!("replug_wait"));
+                        if self.write_pass {
+                            ui.label(t!("replug_params"));
+                        } else {
+                            ui.label(t!("replug_wait"));
+                        }
                     } else if matches!(self.phase, Phase::Flashed) {
-                        ui.label(t!("flash_done"));
+                        ui.label(t!("flash_replug"));
+                    } else if self.write_pass && self.write_verifying {
+                        ui.label(t!("verify_params"));
+                    } else if self.write_pass {
+                        ui.label(t!("write_streaming"));
+                    } else if self.verifying {
+                        ui.label(t!("verifying"));
                     } else if self.progress > 0.0 {
                         ui.label(t!("flash_started"));
                     }
@@ -692,20 +1165,115 @@ impl App {
                 }
                 _ => {}
             }
+            if let Some(err) = &self.last_error {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    status_err(self.dark),
+                    format!("{}: {}", t!("error_label"), localize_error(err)),
+                );
+            }
         });
+        if self.confirm_flash {
+        let mut open = true;
+        egui::Window::new(t!("flash_btn"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(260.0, 100.0))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(t!("confirm_flash_msg"));
+                    ui.add_space(8.0);
+                });
+                ui.with_layout(
+                    egui::Layout::left_to_right(egui::Align::Center)
+                        .with_main_align(egui::Align::Center),
+                    |ui| {
+                        if ui.button(t!("confirm_ok")).clicked() {
+                            self.confirm_flash = false;
+                            self.start_flash(ctx);
+                        }
+                        if ui.button(t!("cancel")).clicked() {
+                            self.confirm_flash = false;
+                        }
+                    },
+                );
+            });
+        if !open {
+            self.confirm_flash = false;
+        }
+        }
+        if self.scale_help {
+            let win = egui::Window::new(t!("col_scale"))
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(ctx.screen_rect().center())
+                .show(ctx, |ui| {
+                    ui.label(t!("scale_help"));
+                });
+            // click anywhere outside the popup closes it -- but never on
+            // the frame it opened (that click is the "?" press itself)
+            if let Some(r) = win {
+                if !self.scale_help_settled {
+                    self.scale_help_settled = true;
+                } else {
+                    let (pos, clicked) =
+                        ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
+                    if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
+                        self.scale_help = false;
+                        self.scale_help_settled = false;
+                    }
+                }
+            }
+        }
     }
 
-    fn params_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn params_section(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark;
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
             ui.add_space(4.0);
             let locked = self.locked();
-            // reserve exactly the bottom controls (buttons row + spacing,
-            // plus the error line when one is showing) -- a fixed pad here
-            // left a large dead gap between the table and the buttons
-            let reserve = 56.0_f32 + if self.last_error.is_some() { 24.0 } else { 0.0 };
-            let table_h = (ui.available_height() - reserve).max(120.0_f32);
+            let any_data = self
+                .rows
+                .iter()
+                .any(|r| !(r.name.trim().is_empty() && r.xpd.trim().is_empty() && r.scale.trim().is_empty()));
+            if !any_data {
+                self.only_with_data = false;
+            }
+            ui.horizontal(|ui| {
+                ui.label(t!("hw_version"));
+                for (label, v) in [("v1", 1_u32), ("v2", 2)] {
+                    if ui
+                        .add_enabled(!locked, egui::RadioButton::new(self.hw_sel == v, label))
+                        .clicked()
+                    {
+                        self.hw_sel = v;
+                        self.hw_edited = true;
+                        log::info!("hardware version -> v{v}");
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            any_data,
+                            egui::Checkbox::new(&mut self.only_with_data, t!("only_with_data")),
+                        )
+                        .changed()
+                    {
+                        log::info!("only-with-data -> {}", self.only_with_data);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            // FIXED height: every pixel budget guessed from the viewport
+            // drifted and pushed the flash/actions cards below the fold.
+            // A fixed table keeps the whole layout inside one screen at
+            // any window height; taller windows just add whitespace.
+            const TABLE_H: f32 = 250.0;
+            let table_h = TABLE_H.max(120.0_f32);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
@@ -716,6 +1284,7 @@ impl App {
                 // pupil column to the far edge of the card
                 .column(egui_extras::Column::auto().clip(true))
                 .column(egui_extras::Column::auto())
+                .column(egui_extras::Column::auto())
                 .header(22.0_f32, |mut h| {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
                     h.col(|ui| { ui.strong(t!("col_focal")); });
@@ -723,10 +1292,22 @@ impl App {
                     h.col(|ui| { ui.strong(t!("col_xpd")); });
                 })
                 .body(|mut body| {
-                    for (i, row) in self.rows.iter_mut().enumerate() {
+                    let filter = self.only_with_data;
+                    for row in self.rows.iter_mut() {
+                        if filter
+                            && row.name.trim().is_empty()
+                            && row.xpd.trim().is_empty()
+                            && row.scale.trim().is_empty()
+                        {
+                            continue;
+                        }
                         body.row(26.0_f32, |mut r| {
                             r.col(|ui| {
-                                ui.add_enabled(false, egui::Label::new(egui::RichText::new(STOPS[i]).weak()));
+                                ui.add_enabled(
+                                    !locked,
+                                    egui::TextEdit::singleline(&mut row.stop)
+                                        .desired_width(52.0),
+                                );
                             });
                             r.col(|ui| {
                                 ui.add_enabled(
@@ -752,46 +1333,58 @@ impl App {
                         });
                     }
                 });
-            // bottom controls pinned to the card floor; bottom_up so the
-            // table above can claim all leftover height
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!locked, egui::Button::new(t!("save_sidecar"))).clicked() {
-                        self.save_sidecar();
-                    }
-                    let flash_clicked = ui.add_enabled(
-                        !locked && self.image_path.is_some(),
-                        egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
-                    );
-                    if flash_clicked.clicked() {
-                        // one button: flash the image, then write the table's
-                        // names/exit pupils -- the table must validate first
-                        match self.collect_changes() {
-                            Err(e) => self.last_error = Some(e),
-                            Ok(changes) => {
-                                self.phase = Phase::Working;
-                                self.progress = 0.0;
-                                self.flash_ok = false;
-                                self.last_error = None;
-                                let path = self.image_path.clone().unwrap();
-                                let manifest = self.manifest_path.clone();
-                                self.cmd_tx
-                                    .send(Command::FlashAndWrite { path, manifest, changes })
-                                    .ok();
-                                ctx.request_repaint();
-                            }
-                        }
-                    }
-                });
-                if let Some(err) = &self.last_error {
-                    ui.add_space(8.0);
-                    ui.colored_label(
-                        status_err(self.dark),
-                        format!("{}: {}", t!("error_label"), localize_error(err)),
-                    );
-                }
-            });
         });
+    }
+
+    /// The flash button (also drives the post-flash params write).
+    fn flash_button(&mut self, ui: &mut egui::Ui) {
+        let flash_clicked = ui.add_enabled(
+            !self.locked() && self.image_path.is_some() && self.manifest_path.is_some(),
+            egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
+        );
+        if flash_clicked.clicked() {
+            log::info!("flash clicked: image {:?}, manifest {:?}", self.image_path, self.manifest_path);
+            // one button: flash the image, then write the table's
+            // names/exit pupils -- save the table FIRST so the
+            // flashed sidecar patches match the cfg written, and
+            if self.manifest_path.is_none() {
+                self.last_error = Some(t!("manifest_required").to_string());
+                return;
+            }
+            // the table must validate before anything leaves
+            self.save_sidecar();
+            if self.last_error.is_some() {
+                return;
+            }
+            match self.collect_changes() {
+                Err(e) => self.last_error = Some(e),
+                Ok(_) => self.confirm_flash = true,
+            }
+        }
+    }
+
+    fn start_flash(&mut self, ctx: &egui::Context) {
+        if self.manifest_path.is_none() {
+            self.last_error = Some(t!("manifest_required").to_string());
+            return;
+        }
+        match self.collect_changes() {
+            Err(e) => self.last_error = Some(e),
+            Ok(changes) => {
+                self.phase = Phase::Working;
+                self.progress = 0.0;
+                self.flash_ok = false;
+                self.last_error = None;
+                self.write_pass = false;
+                self.table_dirty = true;
+                let path = self.image_path.clone().unwrap();
+                let manifest = self.manifest_path.clone();
+                self.cmd_tx
+                    .send(Command::FlashAndWrite { path, manifest, changes })
+                    .ok();
+                ctx.request_repaint();
+            }
+        }
     }
 
     fn load_sidecar(&mut self) {
@@ -801,11 +1394,26 @@ impl App {
         if let Ok(Some(sc)) = Sidecar::load(&sc_path) {
             for (i, row) in self.rows.iter_mut().enumerate() {
                 if let Some(e) = sc.entries.get(i) {
-                    row.name = e.name.clone();
-                    row.user_focal = e
-                        .user_focal_mm
-                        .map(|f| f.to_string())
-                        .unwrap_or_else(|| FOCALS[i].to_string());
+                    // never clobber a cell the user has edited: a name cell
+                    // counts as edited when non-empty, focal/stop when it
+                    // differs from the firmware default
+                    if row.name.trim().is_empty() {
+                        row.name = e.name.clone();
+                    }
+                    let focal_default = FOCALS[i].to_string();
+                    if row.user_focal.trim() == focal_default {
+                        row.user_focal = e
+                            .user_focal_mm
+                            .map(|f| f.to_string())
+                            .unwrap_or(focal_default);
+                    }
+                    let stop_default = stop_label(lens_table::select_av(FOCALS[i]));
+                    if row.stop.trim() == stop_default {
+                        row.stop = e
+                            .user_select_av
+                            .map(|av| stop_label(av))
+                            .unwrap_or(stop_default);
+                    }
                 }
             }
             return;
@@ -814,7 +1422,9 @@ impl App {
         if let Ok(off) = lens_table::locate(&bytes) {
             if let Ok(names) = lens_table::names(&bytes, off) {
                 for (i, row) in self.rows.iter_mut().enumerate() {
-                    row.name = names.get(i).cloned().unwrap_or_default();
+                    if row.name.trim().is_empty() {
+                        row.name = names.get(i).cloned().unwrap_or_default();
+                    }
                 }
             }
         }
@@ -828,23 +1438,71 @@ impl App {
             return;
         };
         let Ok(bytes) = std::fs::read(&image_path) else { return };
-        let entries = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| SidecarEntry {
+        let mut entries = Vec::with_capacity(self.rows.len());
+        let mut seen_avs: std::collections::HashSet<u16> = std::collections::HashSet::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            let user_focal_mm = match r.user_focal.trim().parse::<u16>() {
+                Ok(f) if (10..=1000).contains(&f) => (f != FOCALS[i]).then_some(f),
+                Ok(f) => {
+                    self.last_error =
+                        Some(format!("{} ({}: {})", t!("focal_invalid"), STOPS[i], f));
+                    return;
+                }
+                Err(_) => {
+                    self.last_error =
+                        Some(format!("{} ({})", t!("focal_invalid"), STOPS[i]));
+                    return;
+                }
+            };
+            let user_select_av = if r.stop.trim().is_empty() {
+                None
+            } else {
+                match r.stop.trim().parse::<f64>() {
+                    Ok(f) if f > 0.0 => {
+                        // >= 10 is typed in whole stops: drop the fraction
+                        let f = if f >= 10.0 { f.floor() } else { f };
+                        let av = lens_table::av_from_f_number(f);
+                        if av == lens_table::select_av(FOCALS[i]) {
+                            None
+                        } else {
+                            Some(av)
+                        }
+                    }
+                    _ => {
+                        self.last_error =
+                            Some(format!("{} ({})", t!("stop_invalid"), STOPS[i]));
+                        return;
+                    }
+                }
+            };
+            let eff_av = user_select_av.unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
+            if seen_avs.contains(&eff_av) {
+                self.last_error =
+                    Some(t!("av_duplicate", stop = if r.stop.trim().is_empty() { STOPS[i].to_string() } else { r.stop.trim().to_string() }).to_string());
+                return;
+            }
+            seen_avs.insert(eff_av);
+            entries.push(SidecarEntry {
                 select_av: lens_table::select_av(FOCALS[i]),
                 focal_mm: FOCALS[i],
                 name: r.name.clone(),
-                user_focal_mm: r.user_focal.parse::<u16>().ok().filter(|f| *f != FOCALS[i]),
-            })
-            .collect();
+                user_focal_mm,
+                user_select_av,
+            });
+        }
         let sc = Sidecar {
             image_sha256: sha256(&bytes),
             schema: sidecar::SCHEMA,
             entries,
         };
+        if let Err(e) = sc.validate() {
+            self.last_error = Some(e.to_string());
+            return;
+        }
         self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
+        if self.last_error.is_none() {
+            log::info!("sidecar saved: {}", sc_path.display());
+        }
     }
 
     /// Validate the table and turn it into cfg changes -- empty when the
@@ -854,28 +1512,61 @@ impl App {
         let mut changes = Vec::new();
         // write the name table only when it differs from the device's, so an
         // exit-pupil-only edit never wipes stored names
+        let mut effs = Vec::with_capacity(self.rows.len());
+        for (i, r) in self.rows.iter().enumerate() {
+            match r.user_focal.trim().parse::<u16>() {
+                Ok(f) if (10..=1000).contains(&f) => {
+                    effs.push(if f != FOCALS[i] { f } else { FOCALS[i] })
+                }
+                _ => {
+                    return Err(format!("{} ({})", t!("focal_invalid"), STOPS[i]));
+                }
+            }
+        }
         let names: Vec<(u16, String)> = self
             .rows
             .iter()
             .enumerate()
             .filter(|&(_, r)| !r.name.trim().is_empty())
-            .map(|(i, r)| (FOCALS[i], r.name.trim().to_string()))
+            .map(|(i, r)| (effs[i], r.name.trim().to_string()))
             .collect();
-        if names != self.device_names {
-            changes.push(CfgChange::SetNames(names));
+        // always write what the screen shows: the table is authoritative,
+        // never merge silently with what the device happens to hold
+        changes.push(CfgChange::SetNames(names));
+        // the scale row only goes down when it differs from the device's --
+        // blank cells mean "use the firmware's compiled-in table" (scale 0)
+        let scales: Vec<(u16, u16)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let s = r.scale.trim();
+                if s.is_empty() {
+                    return Ok((effs[i], 0));
+                }
+                s.parse::<u16>()
+                    .map(|v| (effs[i], v))
+                    .map_err(|_| format!("{} ({})", t!("scale_invalid"), STOPS[i]))
+            })
+            .collect::<std::result::Result<_, _>>()?;
+        changes.push(CfgChange::SetScales(scales));
+        // the hardware version row: written only when the radio differs from
+        // the device (an unset row means the firmware default, 2)
+        if self.hw_sel != self.device_hw.unwrap_or(2) {
+            changes.push(CfgChange::SetHw(self.hw_sel));
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let user_focal = row.user_focal.trim().parse::<u16>().ok();
-            if let Some(f) = user_focal {
-                if f != FOCALS[i] {
-                    return Err(t!("focal_mismatch_warn", user = f, preset = FOCALS[i]).to_string());
-                }
-            }
             let xpd = row.xpd.trim();
             if !xpd.is_empty() {
                 match xpd.parse::<u16>() {
                     Ok(v) if (200..=4095).contains(&v) => {
-                        changes.push(CfgChange::SetExitPupil { focal: FOCALS[i], value: v });
+                        let av = self
+                            .slot_table
+                            .as_ref()
+                            .and_then(|sf| sf.get(i))
+                            .map(|&(av, _)| av)
+                            .unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
+                        changes.push(CfgChange::SetExitPupil { av, value: v });
                     }
                     _ => {
                         return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
@@ -976,6 +1667,22 @@ fn localize_error(raw: &str) -> String {
 }
 
 #[cfg(test)]
+mod stop_label_tests {
+    use super::{stop_label, STOPS};
+
+    /// Nominal labels round-trip through the AV grid: the raw grid value
+    /// 2^(n/6) would render f/3.5 as "3.6" and f/29 as "28" (2026-12-12).
+    #[test]
+    fn every_stop_label_round_trips_through_av() {
+        for s in STOPS {
+            let f = s.trim_start_matches("f/").parse::<f64>().unwrap();
+            let av = ea9up_core::lens_table::av_from_f_number(f);
+            assert_eq!(stop_label(av), s.trim_start_matches("f/"), "label for {s}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod font_tests {
     /// The bundled font is a SUBSET covering exactly font-chars.txt.  Every
     /// character the UI can display (zh.yml is the source of all dynamic
@@ -995,5 +1702,85 @@ mod font_tests {
                 assert!(chars.contains(c), "char {c:?} is missing from the font subset -- regenerate gui/assets (see README)");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::patched_image;
+    use ea9up_core::lens_table::{self, FOCALS};
+    use ea9up_core::sidecar::{Sidecar, SidecarEntry};
+    use std::path::PathBuf;
+
+    /// A synthetic app image: valid SP word + the 27-entry table embedded.
+    fn table_image(dir: &std::path::Path) -> PathBuf {
+        let mut app = vec![0xFFu8; 16384];
+        app[0..4].copy_from_slice(&0x2000_0800u32.to_le_bytes());
+        let mut off = 0x100usize;
+        for f in FOCALS {
+            app[off..off + 2].copy_from_slice(&lens_table::select_av(f).to_le_bytes());
+            app[off + 2..off + 4].copy_from_slice(&f.to_le_bytes());
+            off += lens_table::ENTRY_LEN;
+        }
+        let p = dir.join("img.bin");
+        std::fs::write(&p, &app).unwrap();
+        p
+    }
+
+    fn sidecar_json(path: &std::path::Path, av3: Option<u16>, av4: Option<u16>) {
+        let entries: Vec<SidecarEntry> = FOCALS
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| SidecarEntry {
+                select_av: lens_table::select_av(f),
+                focal_mm: f,
+                name: format!("preset {i}"),
+                user_focal_mm: (i == 3).then_some(55),
+                user_select_av: match i {
+                    3 => av3,
+                    4 => av4,
+                    _ => None,
+                },
+            })
+            .collect();
+        let sc = Sidecar {
+            // hash must match: reuse sidecar::image_hash
+            image_sha256: ea9up_core::sidecar::image_hash(&std::fs::read(
+                path.join("img.bin"),
+            )
+            .unwrap()),
+            schema: ea9up_core::sidecar::SCHEMA,
+            entries,
+        };
+        sc.save(&path.join("ea9up.json")).unwrap();
+    }
+
+    #[test]
+    fn patched_image_applies_focal_and_stop_and_keeps_length() {
+        let dir = std::env::temp_dir().join(format!("ea9up-patch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = table_image(&dir);
+        sidecar_json(&dir, Some(6656), None);
+        let patched = patched_image(&img).unwrap();
+        assert_eq!(patched.len(), 16384);
+        // locate() must NOT find the table anymore (entry 3 was patched):
+        // the flash path locates on the raw image, before patched_image
+        assert!(lens_table::locate(&patched).is_err());
+        let off = 0x100 + 3 * lens_table::ENTRY_LEN;
+        assert_eq!(u16::from_le_bytes(patched[off + 2..off + 4].try_into().unwrap()), 55);
+        assert_eq!(u16::from_le_bytes(patched[off..off + 2].try_into().unwrap()), 6656);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patched_image_refuses_duplicate_stops_and_leaves_the_file_alone() {
+        let dir = std::env::temp_dir().join(format!("ea9up-patch-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = table_image(&dir);
+        sidecar_json(&dir, Some(6656), Some(6656));
+        let raw = std::fs::read(&img).unwrap();
+        assert!(patched_image(&img).is_err());
+        assert_eq!(std::fs::read(&img).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

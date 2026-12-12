@@ -1,0 +1,10 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/icu_normalizer/311886f30d00a1fc/out/icu_normalizer-311886f30d00a1fc.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/icu_normalizer/311886f30d00a1fc/out/libicu_normalizer-311886f30d00a1fc.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/icu_normalizer/311886f30d00a1fc/out/libicu_normalizer-311886f30d00a1fc.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs:

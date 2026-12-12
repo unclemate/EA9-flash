@@ -32,11 +32,22 @@ pub struct DeviceState {
     pub cfg: [u8; 4096],
 }
 
-pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
-    let version = proto.check()?;
-    let app = proto.dump(APP_BASE, APP_BYTES)?;
+/// Dump the cfg region.  A wedged device can answer with fabricated
+/// boot-protocol frames -- callers must not carry such a dump verbatim back
+/// to flash (see the CLI's --fresh); there is no in-band way to detect it.
+pub fn dump_cfg<T: Transport>(proto: &mut BootProto<T>) -> Result<[u8; 4096]> {
     let mut cfg = [0xFF; 4096];
     cfg.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    Ok(cfg)
+}
+
+pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
+    let version = proto.check()?;
+    // cfg BEFORE the multi-second app dump: a large dump read leaves the
+    // HID reply stream desynced and the cfg region then reads as stale
+    // echo frames
+    let cfg = dump_cfg(proto)?;
+    let app = proto.dump(APP_BASE, APP_BYTES)?;
     Ok(DeviceState { version, app, cfg })
 }
 
@@ -45,8 +56,11 @@ pub enum CfgChange {
     SetLens(u8),
     SetHw(u32),
     ResetCal,
-    SetExitPupil { focal: u16, value: u16 },
+    /// keyed by the slot's dial select_av (>4095): a slot keeps its
+    /// calibration when the host patches its focal
+    SetExitPupil { av: u16, value: u16 },
     SetNames(Vec<(u16, String)>),
+    SetScales(Vec<(u16, u16)>),
 }
 
 fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
@@ -104,18 +118,25 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                     put_row(&mut out, slot, &r);
                 }
             }
-            CfgChange::SetExitPupil { focal, value } => {
-                // multiple focal edits merge over the ORIGINAL journal, so
-                // the second entry never drops the first
-                let mut entries = match cfg::decode_journal_row(&row(&state.cfg, cfg::SLOT_CALR))
+            CfgChange::SetExitPupil { av, value } => {
+                // multiple edits chain over `out` (which already carries
+                // earlier edits' CALR rows) -- reading the original here
+                // would let the last edit's put_row drop every earlier one
+                let mut entries = match cfg::decode_journal_row(&row(&out, cfg::SLOT_CALR))
                 {
                     CfgValue::Journal(j) => j,
                     _ => Vec::new(),
                 };
-                // latest entry for a focal wins -- drop earlier ones so the
+                // sanitize: entries a desynced write left behind (keys that
+                // are neither a plausible focal nor a dial av, or values
+                // outside 200..4095) are unreadable by the firmware and would
+                // fail encode_calr, blocking every legitimate rewrite
+                let plausible = |k: u16| (10..=1000).contains(&k) || (4096..=7000).contains(&k);
+                entries.retain(|&(k, v)| plausible(k) && (200..=4095).contains(&v));
+                // latest entry for an av wins -- drop earlier ones so the
                 // rewritten row stays small
-                entries.retain(|&(f, _)| f != focal);
-                entries.push((focal, value));
+                entries.retain(|&(f, _)| f != av);
+                entries.push((av, value));
                 put_row(&mut out, cfg::SLOT_CALR, &cfg::encode_calr(&entries)?);
             }
             CfgChange::SetNames(ref names) => {
@@ -128,6 +149,11 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                 for (slot, r) in cfg::encode_names(&names)? {
                     put_row(&mut out, slot, &r);
                 }
+            }
+            CfgChange::SetScales(ref scales) => {
+                // the whole region is reflashed by write_params, so a
+                // blank row really clears every scale
+                put_row(&mut out, cfg::SLOT_SCALE, &cfg::encode_scales(scales)?);
             }
         }
     }
@@ -193,10 +219,29 @@ pub fn verify_write<T: Transport>(
     expected_app: &[u8],
     expected_cfg_records: &[(u32, CfgValue)],
     _debug_image: bool,
+    on_progress: &dyn Fn(f32),
 ) -> Result<()> {
-    let app = proto.dump(APP_BASE, APP_BYTES)?;
+    // cfg BEFORE the app dump, for the same desync reason as read_device
+    let total = (CFG_LEN as usize + expected_app.len().min(APP_BYTES)) as f32;
+    let mut done = 0usize;
+    on_progress(0.0);
     let mut cfg_back = [0xFF; 4096];
     cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    done += CFG_LEN as usize;
+    on_progress(done as f32 / total);
+    // chunked app dump: progress per chunk (a single huge dump also risks
+    // wedging the device, see the 2026-12-10 lesson)
+    let want = expected_app.len().min(APP_BYTES);
+    let mut app = Vec::with_capacity(want);
+    const CHUNK: u32 = 16384;
+    let mut off = 0u32;
+    while off < want as u32 {
+        let n = (want as u32 - off).min(CHUNK);
+        app.extend_from_slice(&proto.dump(APP_BASE + off, n as usize)?);
+        off += n;
+        done += n as usize;
+        on_progress(done as f32 / total);
+    }
 
     // Compare strictly first; differences confined to the LOG window are
     // then tolerated (the debug image writes its trail there after boot).
@@ -239,9 +284,25 @@ pub fn verify_write<T: Transport>(
 /// (the debug image writes its trail there after boot).  The untouched
 /// tail is never read -- much faster than verify_write for images well
 /// below APP_MAX; full-window verification stays available via verify.
-pub fn verify_stream<T: Transport>(proto: &mut BootProto<T>, expected: &[u8]) -> Result<()> {
-    let got = proto.dump(APP_BASE, expected.len())?;
-    if let Some(i) = (0..expected.len()).find(|&i| got[i] != expected[i]) {
+pub fn verify_stream<T: Transport>(
+    proto: &mut BootProto<T>,
+    expected: &[u8],
+    on_progress: &dyn Fn(f32),
+) -> Result<()> {
+    // chunked dump: progress per chunk (a single huge dump also risks
+    // wedging the device, see the 2026-12-10 lesson)
+    let want = expected.len().min(APP_BYTES);
+    let mut got = Vec::with_capacity(want);
+    const CHUNK: u32 = 16384;
+    let mut off = 0u32;
+    on_progress(0.0);
+    while off < want as u32 {
+        let n = (want as u32 - off).min(CHUNK);
+        got.extend_from_slice(&proto.dump(APP_BASE + off, n as usize)?);
+        off += n;
+        on_progress(off as f32 / want as f32);
+    }
+    if let Some(i) = (0..want).find(|&i| got[i] != expected[i]) {
         let tolerated = |j: usize| got[j] == expected[j] || (LOG_BASE..LOG_END).contains(&j);
         if !(i..expected.len()).all(tolerated) {
             return Err(verify_err(i));

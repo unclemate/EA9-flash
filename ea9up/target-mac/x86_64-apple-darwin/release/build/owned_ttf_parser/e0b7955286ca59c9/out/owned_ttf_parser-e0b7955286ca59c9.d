@@ -1,0 +1,10 @@
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/owned_ttf_parser/e0b7955286ca59c9/out/owned_ttf_parser-e0b7955286ca59c9.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/convert.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/owned.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/preparse.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/owned_ttf_parser/e0b7955286ca59c9/out/libowned_ttf_parser-e0b7955286ca59c9.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/convert.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/owned.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/preparse.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target-mac/x86_64-apple-darwin/release/build/owned_ttf_parser/e0b7955286ca59c9/out/libowned_ttf_parser-e0b7955286ca59c9.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/convert.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/owned.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/preparse.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/convert.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/owned.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/owned_ttf_parser-0.25.1/src/preparse.rs:

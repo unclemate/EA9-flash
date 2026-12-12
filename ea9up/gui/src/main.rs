@@ -7,9 +7,11 @@
 mod ui;
 
 use eframe::egui;
+use std::io::Write as _;
 rust_i18n::i18n!("locales");
 
 fn main() {
+    init_logging();
     // eframe 0.29 + glow on Wayland flickers the desktop through the window;
     // drop the Wayland socket so winit falls back to Xwayland (stable x11).
     // winit 0.29 has no backend override env var (WINIT_UNIX_BACKEND removed)
@@ -17,7 +19,10 @@ fn main() {
     std::env::remove_var("WAYLAND_DISPLAY");
     rust_i18n::set_locale(&sys_locale_or_default());
 
-    let logo = ui::logo_image();
+    // the OS shows the icon on its own background: dark theme -> light glyph
+    let os_dark = os_theme_is_dark();
+    log::info!("locale {}, os theme {}", sys_locale_or_default(), if os_dark { "dark" } else { "light" });
+    let logo = ui::logo_image(os_dark);
     let icon = egui::IconData {
         width: logo.width() as u32,
         height: logo.height() as u32,
@@ -25,7 +30,7 @@ fn main() {
     };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([374.0_f32, 640.0_f32])
+            .with_inner_size([504.0_f32, 735.0_f32])
             .with_resizable(false)
             .with_title(rust_i18n::t!("app_title").to_string())
             .with_icon(std::sync::Arc::new(icon)),
@@ -36,10 +41,51 @@ fn main() {
         native,
         Box::new(|cc| {
             install_fonts(cc);
+            log::info!("starting GUI");
             Ok(Box::new(ui::App::new(cc)))
         }),
     )
     .expect("egui startup failed");
+}
+
+/// Default info; `--log-level <lvl>` (or `=lvl`) on the command line or the
+/// RUST_LOG env var overrides it.
+fn init_logging() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut level = None;
+    let mut i = 1;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix("--log-level=") {
+            level = Some(v.to_string());
+        } else if args[i] == "--log-level" {
+            level = args.get(i + 1).cloned();
+            i += 1;
+        }
+        i += 1;
+    }
+    // debug build -> DEBUG, release build -> INFO; by default only the
+    // ea9up crates log (the trailing `off` silences third-party crates)
+    let default_level = if cfg!(debug_assertions) { "debug" } else { "info" };
+    let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        format!("ea9up_core={default_level},ea9up_cli={default_level},ea9up_gui={default_level},off"),
+    ));
+    if let Some(l) = level {
+        b.parse_filters(&l);
+    }
+    b.format(|buf, rec| {
+        let (file, line) = (
+            rec.file().unwrap_or("?").trim_end_matches(".rs"),
+            rec.line().unwrap_or(0),
+        );
+        writeln!(
+            buf,
+            "[{}] {:5} [{file}:{line}] {}",
+            buf.timestamp(),
+            rec.level(),
+            rec.args()
+        )
+    })
+    .init();
 }
 
 fn sys_locale_or_default() -> String {
@@ -48,6 +94,28 @@ fn sys_locale_or_default() -> String {
         .starts_with("zh")
         .then(|| "zh".to_string())
         .unwrap_or_else(|| "en".to_string())
+}
+
+/// OS theme detection: dark-light first (portal / registry / defaults),
+/// then gsettings directly -- X11 sessions without the portal report
+/// "light" even on a dark desktop.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn os_theme_is_dark() -> bool {
+    if dark_light::detect() == dark_light::Mode::Dark {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            if String::from_utf8_lossy(&out.stdout).contains("dark") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn install_fonts(cc: &eframe::CreationContext<'_>) {

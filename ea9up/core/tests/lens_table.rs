@@ -88,6 +88,73 @@ fn patch_name_round_trips_and_pads_with_nuls() {
 }
 
 #[test]
+fn patch_focal_and_select_av_write_in_place() {
+    let mut app = table_bytes(None);
+    let off = lens_table::locate(&app).unwrap();
+    lens_table::patch_focal(&mut app, off, 3, 55).unwrap();
+    lens_table::patch_select_av(&mut app, off, 3, 4096 + 256).unwrap();
+    assert_eq!(app.len(), table_bytes(None).len());
+    let e = off + 3 * lens_table::ENTRY_LEN;
+    assert_eq!(u16::from_le_bytes(app[e + 2..e + 4].try_into().unwrap()), 55);
+    assert_eq!(u16::from_le_bytes(app[e..e + 2].try_into().unwrap()), 4096 + 256);
+}
+
+#[test]
+fn patch_focal_and_select_av_validate_ranges() {
+    let mut app = table_bytes(None);
+    let off = lens_table::locate(&app).unwrap();
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 0, 9),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 0, 1001),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_focal(&mut app, off, 27, 50),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_select_av(&mut app, off, 0, 4095),
+        Err(Error::BadImage(_))
+    ));
+    assert!(matches!(
+        lens_table::patch_select_av(&mut app, off, 0, lens_table::HW_SWITCH_AV),
+        Err(Error::BadImage(_))
+    ));
+}
+
+#[test]
+fn av_from_f_number_matches_the_select_av_grid() {
+    // non-override focals claim focal/10; the 8 overridden ones claim their
+    // own stop (gen_optical.py's STOP_OVERRIDE) -- select_av is the truth
+    let overrides: [(u16, f64); 8] = [
+        (15, 1.6),
+        (21, 2.0),
+        (24, 2.2),
+        (60, 6.3),
+        (75, 7.1),
+        (85, 8.0),
+        (105, 11.0),
+        (135, 13.0),
+    ];
+    for f in FOCALS {
+        let stop = overrides
+            .iter()
+            .find(|&&(k, _)| k == f)
+            .map(|&(_, v)| v)
+            .unwrap_or(f as f64 / 10.0);
+        assert_eq!(
+            lens_table::av_from_f_number(stop),
+            lens_table::select_av(f),
+            "focal {f}"
+        );
+    }
+    assert_eq!(lens_table::av_from_f_number(0.0), 0);
+}
+
+#[test]
 fn patch_name_rejects_long_and_non_ascii_names() {
     let mut app = table_bytes(None);
     let off = lens_table::locate(&app).unwrap();
@@ -100,4 +167,55 @@ fn patch_name_rejects_long_and_non_ascii_names() {
         lens_table::patch_name(&mut app, off, 0, "镜头"),
         Err(Error::BadImage(_))
     ));
+}
+
+#[test]
+fn f_number_from_av_round_trips_the_stock_stops() {
+    for f in FOCALS {
+        let av = lens_table::select_av(f);
+        let back = lens_table::f_number_from_av(av).unwrap();
+        assert_eq!(lens_table::av_from_f_number(back), av, "av 0x{av:04X}");
+    }
+    assert!(lens_table::f_number_from_av(4095).is_none());
+}
+
+#[test]
+fn table_focals_reads_patched_entries() {
+    let mut t = table_bytes(None);
+    // patch slot 7 (35 mm) to 38 mm the way the flashed device would be
+    lens_table::patch_focal(&mut t, 0, 7, 38).unwrap();
+    let out = lens_table::table_focals(&t).unwrap();
+    assert_eq!(out.len(), 27);
+    assert_eq!(out[0], (AVS[0], FOCALS[0]));
+    assert_eq!(out[7], (lens_table::select_av(FOCALS[7]), 38));
+    // a truncated read is refused, never guessed
+    assert!(lens_table::table_focals(&t[..100]).is_err());
+}
+
+#[test]
+fn table_focals_refuses_garbage_entries() {
+    let mut t = table_bytes(None);
+    let off = 7 * lens_table::ENTRY_LEN;
+    t[off..off + 2].copy_from_slice(&10133u16.to_le_bytes()); // av nonsense
+    assert!(lens_table::table_focals(&t).is_err());
+    t[off..off + 2].copy_from_slice(&5034u16.to_le_bytes()); // f/3.5 dial av
+    t[off + 2..off + 4].copy_from_slice(&38u16.to_le_bytes()); // patched focal
+    let out = lens_table::table_focals(&t).unwrap();
+    assert_eq!(out[7], (5034, 38));
+}
+
+#[test]
+fn scan_finds_a_patched_table_structurally() {
+    let mut t = table_bytes(None);
+    lens_table::patch_focal(&mut t, 0, 8, 38).unwrap();
+    let mut window = vec![0x55u8; 1024]; // code-like padding around it
+    window.extend_from_slice(&t);
+    window.extend_from_slice(&[0x55u8; 1024]);
+    let sf = lens_table::scan(&window).unwrap();
+    assert_eq!(sf[8], (lens_table::select_av(FOCALS[8]), 38));
+    // ambiguous or absent -> refused, never guessed
+    let mut twice = t.clone();
+    twice.extend_from_slice(&t);
+    assert!(lens_table::scan(&twice).is_err());
+    assert!(lens_table::scan(&[0x55u8; 4096]).is_err());
 }

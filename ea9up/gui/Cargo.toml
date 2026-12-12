@@ -1,7 +1,8 @@
 [package]
 name = "ea9up-gui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+build = "build.rs"
 
 [[bin]]
 name = "ea9up-gui"
@@ -16,3 +17,6 @@ sys-locale = "0.3"
 rfd = "0.15"
 sha2 = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+dark-light = "1"
+log = "0.4"
+env_logger = "0.11"

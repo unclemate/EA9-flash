@@ -36,13 +36,14 @@ fn scripted_device(app: &[u8], cfg_region: &[u8; 4096]) -> MockTransport {
 fn scripted_flash(app: &[u8], cfg_region: &[u8; 4096], mock: &mut MockTransport) {
     let mut full_app = app.to_vec();
     full_app.resize(APP_BYTES, 0);
-    for page in full_app.chunks(PAGE) {
-        let mut r = [0u8; 64];
+    // read order is cfg first, then the app dump (see read_device)
+    for page in cfg_region.chunks(PAGE) {
+        let mut r = [0xFF; 64];
         r[..page.len()].copy_from_slice(page);
         mock.push_reply(r);
     }
-    for page in cfg_region.chunks(PAGE) {
-        let mut r = [0xFF; 64];
+    for page in full_app.chunks(PAGE) {
+        let mut r = [0u8; 64];
         r[..page.len()].copy_from_slice(page);
         mock.push_reply(r);
     }
@@ -87,6 +88,27 @@ fn set_hw_rejects_other_versions() {
         apply_changes(&state, &[CfgChange::SetHw(3)]),
         Err(Error::Refused(_))
     ));
+}
+
+#[test]
+fn two_exit_pupil_edits_both_survive() {
+    let state = read_state(&valid_app(), &blank_cfg());
+    let out = apply_changes(
+        &state,
+        &[
+            CfgChange::SetExitPupil { av: 5034, value: 650 },
+            CfgChange::SetExitPupil { av: 5546, value: 650 },
+        ],
+    )
+    .unwrap();
+    let mut r = [0xFF; 256];
+    r.copy_from_slice(&out[cfg::SLOT_CALR * 256..(cfg::SLOT_CALR + 1) * 256]);
+    let j = match cfg::decode_journal_row(&r) {
+        cfg::CfgValue::Journal(j) => j,
+        other => panic!("unexpected journal row {other:?}"),
+    };
+    assert_eq!(ea9up_core::cfg::journal_get(&j, 5034), Some(650));
+    assert_eq!(ea9up_core::cfg::journal_get(&j, 5546), Some(650));
 }
 
 #[test]
@@ -159,7 +181,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &post_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
 
     // now flip one journal byte in the device's cfg: expect Verify
     let mut bad_cfg = post_cfg;
@@ -168,7 +190,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &bad_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    match verify_write(&mut p, &full_app, &expected_records, true) {
+    match verify_write(&mut p, &full_app, &expected_records, true, &|_| {}) {
         Err(Error::Verify { .. }) => {}
         other => panic!("expected Verify, got {:?}", other.map(|_| ())),
     }
@@ -188,7 +210,7 @@ fn verify_write_masks_the_log_window_for_debug_images() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &blank_cfg(), &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
 }
 
 #[test]

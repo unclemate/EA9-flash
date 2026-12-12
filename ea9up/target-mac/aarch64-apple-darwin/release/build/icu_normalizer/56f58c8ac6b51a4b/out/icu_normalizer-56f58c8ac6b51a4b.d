@@ -1,0 +1,10 @@
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/icu_normalizer/56f58c8ac6b51a4b/out/icu_normalizer-56f58c8ac6b51a4b.d: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/icu_normalizer/56f58c8ac6b51a4b/out/libicu_normalizer-56f58c8ac6b51a4b.rlib: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/Projects/EA9-flash/ea9up/target/aarch64-apple-darwin/release/build/icu_normalizer/56f58c8ac6b51a4b/out/libicu_normalizer-56f58c8ac6b51a4b.rmeta: /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs /home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs
+
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/lib.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/properties.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/provider.rs:
+/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/icu_normalizer-2.4.0/src/uts46.rs:

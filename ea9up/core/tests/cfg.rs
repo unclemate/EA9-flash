@@ -100,7 +100,7 @@ fn encode_calr_rejects_out_of_range_values_and_focals() {
         Err(Error::Refused(_))
     ));
     assert!(matches!(
-        cfg::encode_calr(&[(51, 650)]),
+        cfg::encode_calr(&[(0, 650)]),
         Err(Error::Refused(_))
     ));
     let too_many = vec![(50u16, 650u16); 33];
@@ -165,9 +165,64 @@ fn names_roundtrip_through_a_region() {
 
     // limits fail loud
     assert!(cfg::encode_names(&[(FOCALS[0], "x".repeat(cfg::NAME_MAX + 1).to_string())]).is_err());
-    assert!(cfg::encode_names(&[(1234, "no".to_string())]).is_err());
+    assert!(cfg::encode_names(&[(0, "no".to_string())]).is_err());
 
     // verify sees the rows as raw records, not invented single values
     let recs = cfg::decode_region(&region);
     assert!(recs.iter().any(|&(t, _, _)| t == cfg::T_NAME));
+}
+
+#[test]
+fn scales_roundtrip_through_a_region() {
+    let entries: Vec<(u16, u16)> = FOCALS.iter().step_by(9).map(|&f| (f, f as u16 + 7)).collect();
+    let mut region = [0xFF; cfg::REGION_BYTES];
+    region[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&cfg::encode_scales(&entries).unwrap());
+    assert_eq!(cfg::decode_scales(&region), entries);
+    // the row verifies as a raw record -- a bad scale write cannot escape
+    assert!(cfg::decode_region(&region).iter().any(|&(t, _, _)| t == cfg::T_SCALE));
+
+    // an all-zero write is a blank row -- a cleared scale really clears
+    let mut cleared = region;
+    cleared[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&cfg::encode_scales(&[]).unwrap());
+    assert!(cfg::decode_scales(&cleared).is_empty());
+
+    // all 27 focals fit in the one row
+    let all: Vec<(u16, u16)> = FOCALS.iter().enumerate().map(|(i, &f)| (f, i as u16 + 1)).collect();
+    let row = cfg::encode_scales(&all).unwrap();
+    assert_eq!(row[4], FOCALS[0] as u8, "first focal lands at word 1");
+    let mut region2 = [0xFF; cfg::REGION_BYTES];
+    region2[cfg::SLOT_SCALE * cfg::ROW_BYTES
+        ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
+        .copy_from_slice(&row);
+    assert_eq!(cfg::decode_scales(&region2).len(), FOCALS.len());
+
+    // limits fail loud: an unknown focal is refused
+    assert!(cfg::encode_scales(&[(0, 21)]).is_err());
+}
+
+#[test]
+fn encoders_accept_custom_focal_keys() {
+    // a user-patched focal (not in FOCALS) must still key the cfg tables:
+    // the firmware looks these up by the table's (patched) focal_mm
+    let entries = vec![(55u16, "custom".to_string())];
+    let rows = cfg::encode_names(&entries).unwrap();
+    assert_eq!(rows.len(), cfg::NAME_ROWS);
+    let scale_row = cfg::encode_scales(&[(55, 12)]).unwrap();
+    let mut region = [0xFF; cfg::REGION_BYTES];
+    let slot = cfg::SLOT_SCALE * cfg::ROW_BYTES;
+    region[slot..slot + cfg::ROW_BYTES].copy_from_slice(&scale_row);
+    assert_eq!(cfg::decode_scales(&region), [(55, 12)]);
+    let journal_row = cfg::encode_calr(&[(55, 650)]).unwrap();
+    let cfg::CfgValue::Journal(j) = cfg::decode_journal_row(&journal_row) else {
+        panic!("journal decode");
+    };
+    assert_eq!(cfg::journal_get(&j, 55), Some(650));
+    // focal 0 is never real
+    assert!(cfg::encode_names(&[(0, "x".into())]).is_err());
+    assert!(cfg::encode_scales(&[(0, 1)]).is_err());
+    assert!(cfg::encode_calr(&[(0, 650)]).is_err());
 }

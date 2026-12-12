@@ -1,0 +1,6 @@
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/app/locales/en.yml
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/app/locales/fr.yml
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/app/locales/view.en.yml
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/app/locales/view.fr.yml
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/locales/en.yml
+cargo:rerun-if-changed=/home/changh/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/rust-i18n-3.1.5/examples/locales/fr.yml
