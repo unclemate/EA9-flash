@@ -26,6 +26,9 @@ const STOPS: [&str; 27] = [
 /// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
 fn stop_label(av: u16) -> String {
     match lens_table::f_number_from_av(av) {
+        // one decimal below 10 (f/1.4 .. f/9.0); whole numbers above --
+        // the user reads and types f/10, not f/10.0
+        Some(f) if f >= 10.0 => format!("{}", f.floor() as i64),
         Some(f) => format!("{f:.1}"),
         None => String::new(),
     }
@@ -42,7 +45,7 @@ pub enum Command {
 }
 
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -156,12 +159,20 @@ pub struct App {
     /// last flash verified -- keeps the bar pinned at 100% until the next one
     flash_ok: bool,
     scale_help: bool,
+    /// true once the help window has rendered at least one frame -- the
+    /// click that OPENED it must not immediately close it
+    scale_help_settled: bool,
     last_error: Option<String>,
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
     image_path: Option<PathBuf>,
     manifest_path: Option<PathBuf>,
     device_lens: Option<u8>,
+    device_hw: Option<u32>,
+    /// the picked hardware version and whether the user has picked it --
+    /// rescan seeds the radio until then
+    hw_sel: u32,
+    hw_edited: bool,
     device_journal: Option<Vec<(u16, u16)>>,
     device_names: Vec<(u16, String)>,
     device_scales: Vec<(u16, u16)>,
@@ -172,6 +183,9 @@ pub struct App {
     /// next auto-rescan deadline: while idle and no device, poll once a
     /// second so plugging the EA9 fills the table without a manual rescan
     poll_at: Instant,
+    /// last frame's rendered content height -- drives the window-height
+    /// auto-fit (no dead space below, nothing clipped)
+    content_h: f32,
 }
 
 impl App {
@@ -200,12 +214,16 @@ impl App {
             progress: 0.0,
             flash_ok: false,
             scale_help: false,
+            scale_help_settled: false,
             last_error: None,
             rows,
             sidecar_path: None,
             image_path: None,
             manifest_path: None,
             device_lens: None,
+            device_hw: None,
+            hw_sel: 2,
+            hw_edited: false,
             device_journal: None,
             device_names: Vec::new(),
             device_scales: Vec::new(),
@@ -214,6 +232,7 @@ impl App {
             show_about: false,
             logo_tex: None,
             poll_at: Instant::now(),
+            content_h: 0.0,
         }
     }
 
@@ -224,7 +243,7 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, journal, names, scales } => {
+                Msg::Params { version, lens, hw, journal, names, scales } => {
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
@@ -274,6 +293,12 @@ impl App {
                     self.device_names = names;
                     self.device_scales = scales;
                     self.device_journal = journal;
+                    self.device_hw = hw;
+                    // the radio follows the device until the user picks one;
+                    // an unset row means the firmware default (2)
+                    if !self.hw_edited {
+                        self.hw_sel = hw.unwrap_or(2);
+                    }
                     self.phase = Phase::Idle;
                 }
                 Msg::NoDevice => {
@@ -393,6 +418,13 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                 }),
                             names: ea9up_core::cfg::decode_names(&cfg),
                             scales: ea9up_core::cfg::decode_scales(&cfg),
+                            hw: ea9up_core::cfg::decode_region(&cfg)
+                                .into_iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_HW)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::U32(i) => Some(i),
+                                    _ => None,
+                                }),
                         });
                     }
                     // the boot window answers a canned 0.0.0 CHECK -- say
@@ -683,12 +715,32 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32)).show(ctx, |ui| {
+            // no ScrollArea: it culls off-viewport layout, so min_rect would
+            // under-measure and the auto-fit below would clip the bottom.
+            // The content is fixed-height; the window resizes to fit it.
             self.device_section(ui);
             ui.add_space(16.0);
-            self.flash_section(ui, ctx);
+            self.params_section(ui);
             ui.add_space(16.0);
-            self.params_section(ui, ctx);
+            self.flash_section(ui, ctx);
+            // min_rect here is the panel's FULL available rect (egui
+            // pre-fills it), so measure the layout cursor instead -- it
+            // sits just below the last drawn widget, top margin included
+            self.content_h = ui.cursor().top();
         });
+        // auto-fit the window to the content: the cursor measurement
+        // includes the top margin, so add only the bottom margin.  A small
+        // dead-band keeps the loop from oscillating; setting InnerSize
+        // re-lays out and converges.
+        let want = (self.content_h + 16.0_f32).round();
+        if self.content_h > 0.0 {
+            let cur = ctx.input(|i| i.screen_rect.height());
+            if (cur - want).abs() > 2.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    504.0_f32, want,
+                )));
+            }
+        }
     }
 }
 
@@ -723,10 +775,15 @@ impl App {
         });
     }
 
-    fn flash_section(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    fn flash_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let dark = self.dark;
         card(ui, dark, |ui| {
-            ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t!("flash_section").to_uppercase()).small().weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.flash_button(ui, ctx);
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
@@ -790,37 +847,65 @@ impl App {
                 }
                 _ => {}
             }
+            if let Some(err) = &self.last_error {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    status_err(self.dark),
+                    format!("{}: {}", t!("error_label"), localize_error(err)),
+                );
+            }
         });
         if self.scale_help {
             let win = egui::Window::new(t!("col_scale"))
                 .collapsible(false)
                 .resizable(false)
                 .pivot(egui::Align2::CENTER_CENTER)
-                .fixed_pos(_ctx.screen_rect().center())
-                .show(_ctx, |ui| {
+                .fixed_pos(ctx.screen_rect().center())
+                .show(ctx, |ui| {
                     ui.label(t!("scale_help"));
                 });
-            // click anywhere outside the popup closes it
+            // click anywhere outside the popup closes it -- but never on
+            // the frame it opened (that click is the "?" press itself)
             if let Some(r) = win {
-                let (pos, clicked) = _ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
-                if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
-                    self.scale_help = false;
+                if !self.scale_help_settled {
+                    self.scale_help_settled = true;
+                } else {
+                    let (pos, clicked) =
+                        ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
+                    if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
+                        self.scale_help = false;
+                        self.scale_help_settled = false;
+                    }
                 }
             }
         }
     }
 
-    fn params_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn params_section(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark;
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
             ui.add_space(4.0);
             let locked = self.locked();
-            // reserve exactly the bottom controls (buttons row + spacing,
-            // plus the error line when one is showing) -- a fixed pad here
-            // left a large dead gap between the table and the buttons
-            let reserve = 56.0_f32 + if self.last_error.is_some() { 24.0 } else { 0.0 };
-            let table_h = (ui.available_height() - reserve).max(120.0_f32);
+            ui.horizontal(|ui| {
+                ui.label(t!("hw_version"));
+                for (label, v) in [("v1", 1_u32), ("v2", 2)] {
+                    if ui
+                        .add_enabled(!locked, egui::RadioButton::new(self.hw_sel == v, label))
+                        .clicked()
+                    {
+                        self.hw_sel = v;
+                        self.hw_edited = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            // FIXED height: every pixel budget guessed from the viewport
+            // drifted and pushed the flash/actions cards below the fold.
+            // A fixed table keeps the whole layout inside one screen at
+            // any window height; taller windows just add whitespace.
+            const TABLE_H: f32 = 250.0;
+            let table_h = TABLE_H.max(120.0_f32);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
@@ -887,52 +972,40 @@ impl App {
                         });
                     }
                 });
-            // bottom controls pinned to the card floor; bottom_up so the
-            // table above can claim all leftover height
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!locked, egui::Button::new(t!("save_sidecar"))).clicked() {
-                        self.save_sidecar();
-                    }
-                    let flash_clicked = ui.add_enabled(
-                        !locked && self.image_path.is_some(),
-                        egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
-                    );
-                    if flash_clicked.clicked() {
-                        // one button: flash the image, then write the table's
-                        // names/exit pupils -- save the table FIRST so the
-                        // flashed sidecar patches match the cfg written, and
-                        // the table must validate before anything leaves
-                        self.save_sidecar();
-                        if self.last_error.is_some() {
-                            return;
-                        }
-                        match self.collect_changes() {
-                            Err(e) => self.last_error = Some(e),
-                            Ok(changes) => {
-                                self.phase = Phase::Working;
-                                self.progress = 0.0;
-                                self.flash_ok = false;
-                                self.last_error = None;
-                                let path = self.image_path.clone().unwrap();
-                                let manifest = self.manifest_path.clone();
-                                self.cmd_tx
-                                    .send(Command::FlashAndWrite { path, manifest, changes })
-                                    .ok();
-                                ctx.request_repaint();
-                            }
-                        }
-                    }
-                });
-                if let Some(err) = &self.last_error {
-                    ui.add_space(8.0);
-                    ui.colored_label(
-                        status_err(self.dark),
-                        format!("{}: {}", t!("error_label"), localize_error(err)),
-                    );
-                }
-            });
         });
+    }
+
+    /// The flash button (also drives the post-flash params write).
+    fn flash_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let flash_clicked = ui.add_enabled(
+            !self.locked() && self.image_path.is_some(),
+            egui::Button::new(egui::RichText::new(t!("flash_btn")).strong()).fill(ACCENT),
+        );
+        if flash_clicked.clicked() {
+            // one button: flash the image, then write the table's
+            // names/exit pupils -- save the table FIRST so the
+            // flashed sidecar patches match the cfg written, and
+            // the table must validate before anything leaves
+            self.save_sidecar();
+            if self.last_error.is_some() {
+                return;
+            }
+            match self.collect_changes() {
+                Err(e) => self.last_error = Some(e),
+                Ok(changes) => {
+                    self.phase = Phase::Working;
+                    self.progress = 0.0;
+                    self.flash_ok = false;
+                    self.last_error = None;
+                    let path = self.image_path.clone().unwrap();
+                    let manifest = self.manifest_path.clone();
+                    self.cmd_tx
+                        .send(Command::FlashAndWrite { path, manifest, changes })
+                        .ok();
+                    ctx.request_repaint();
+                }
+            }
+        }
     }
 
     fn load_sidecar(&mut self) {
@@ -994,6 +1067,8 @@ impl App {
             } else {
                 match r.stop.trim().parse::<f64>() {
                     Ok(f) if f > 0.0 => {
+                        // >= 10 is typed in whole stops: drop the fraction
+                        let f = if f >= 10.0 { f.floor() } else { f };
                         let av = lens_table::av_from_f_number(f);
                         if av == lens_table::select_av(FOCALS[i]) {
                             None
@@ -1088,6 +1163,11 @@ impl App {
         let live = || scales.iter().copied().filter(|&(_, s)| s != 0).collect::<Vec<_>>();
         if key(live()) != key(self.device_scales.clone()) {
             changes.push(CfgChange::SetScales(scales));
+        }
+        // the hardware version row: written only when the radio differs from
+        // the device (an unset row means the firmware default, 2)
+        if self.hw_sel != self.device_hw.unwrap_or(2) {
+            changes.push(CfgChange::SetHw(self.hw_sel));
         }
         for (i, row) in self.rows.iter().enumerate() {
             let xpd = row.xpd.trim();
