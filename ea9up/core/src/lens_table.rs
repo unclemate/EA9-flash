@@ -100,6 +100,69 @@ pub fn locate(app: &[u8]) -> Result<usize> {
     }
 }
 
+/// The device's live table, read straight from flash: 27 (select_av,
+/// focal_mm) pairs, slot order.  Unlike `locate` (which only matches the
+/// stock table), this parses a patched table too -- the host needs it to
+/// key cfg name/scale lookups back to dial slots.
+pub fn table_focals(table: &[u8]) -> Result<Vec<(u16, u16)>> {
+    if table.len() < ENTRY_LEN * 27 {
+        return Err(Error::BadImage(format!(
+            "table read is {} bytes, smaller than the 27-entry lens table",
+            table.len()
+        )));
+    }
+    // hard-validate every entry: a desynced dump (replug transient) reads
+    // garbage that must never become a journal key
+    let mut out = Vec::with_capacity(27);
+    for i in 0..27 {
+        let e = i * ENTRY_LEN;
+        let av = u16::from_le_bytes(table[e..e + 2].try_into().unwrap());
+        let focal = u16::from_le_bytes(table[e + 2..e + 4].try_into().unwrap());
+        if !(10..=1000).contains(&focal) || !(4096..=7000).contains(&av) {
+            return Err(Error::BadImage(format!(
+                "table entry {i} implausible: av {av} focal {focal} -- dump is garbage"
+            )));
+        }
+        out.push((av, focal));
+    }
+    Ok(out)
+}
+
+/// Structural scan for the lens table in a flash window (e.g. the first
+/// 64 KB of the app region read in short chunks): exactly one run of 27
+/// consecutive plausible entries wins.  Unlike `locate` this works on a
+/// PATCHED table, so the host needs no local image to find it.
+pub fn scan(window: &[u8]) -> Result<Vec<(u16, u16)>> {
+    if window.len() < ENTRY_LEN * 27 {
+        return Err(Error::BadImage("flash window smaller than the table".into()));
+    }
+    let plausible = |off: usize| -> bool {
+        for i in 0..27 {
+            let e = off + i * ENTRY_LEN;
+            let av = u16::from_le_bytes(window[e..e + 2].try_into().unwrap());
+            let focal = u16::from_le_bytes(window[e + 2..e + 4].try_into().unwrap());
+            if !(4096..=7000).contains(&av) || !(10..=1000).contains(&focal) {
+                return false;
+            }
+            let name = &window[e + NAME_OFF..e + NAME_OFF + NAME_LEN];
+            if name.iter().any(|&b| b != 0 && !(0x20..=0x7e).contains(&b)) {
+                return false;
+            }
+        }
+        true
+    };
+    let hits: Vec<usize> = (0..window.len() - ENTRY_LEN * 27 + 1)
+        .step_by(4)
+        .filter(|&off| plausible(off))
+        .collect();
+    match hits.len() {
+        1 => Ok(table_focals(&window[hits[0]..])?),
+        n => Err(Error::BadImage(format!(
+            "lens table scan found {n} candidates, expected exactly 1"
+        ))),
+    }
+}
+
 /// The 27 preset names, NUL-trimmed.
 pub fn names(app: &[u8], off: usize) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(27);

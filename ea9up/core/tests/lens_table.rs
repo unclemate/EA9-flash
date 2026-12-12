@@ -178,3 +178,44 @@ fn f_number_from_av_round_trips_the_stock_stops() {
     }
     assert!(lens_table::f_number_from_av(4095).is_none());
 }
+
+#[test]
+fn table_focals_reads_patched_entries() {
+    let mut t = table_bytes(None);
+    // patch slot 7 (35 mm) to 38 mm the way the flashed device would be
+    lens_table::patch_focal(&mut t, 0, 7, 38).unwrap();
+    let out = lens_table::table_focals(&t).unwrap();
+    assert_eq!(out.len(), 27);
+    assert_eq!(out[0], (AVS[0], FOCALS[0]));
+    assert_eq!(out[7], (lens_table::select_av(FOCALS[7]), 38));
+    // a truncated read is refused, never guessed
+    assert!(lens_table::table_focals(&t[..100]).is_err());
+}
+
+#[test]
+fn table_focals_refuses_garbage_entries() {
+    let mut t = table_bytes(None);
+    let off = 7 * lens_table::ENTRY_LEN;
+    t[off..off + 2].copy_from_slice(&10133u16.to_le_bytes()); // av nonsense
+    assert!(lens_table::table_focals(&t).is_err());
+    t[off..off + 2].copy_from_slice(&5034u16.to_le_bytes()); // f/3.5 dial av
+    t[off + 2..off + 4].copy_from_slice(&38u16.to_le_bytes()); // patched focal
+    let out = lens_table::table_focals(&t).unwrap();
+    assert_eq!(out[7], (5034, 38));
+}
+
+#[test]
+fn scan_finds_a_patched_table_structurally() {
+    let mut t = table_bytes(None);
+    lens_table::patch_focal(&mut t, 0, 8, 38).unwrap();
+    let mut window = vec![0x55u8; 1024]; // code-like padding around it
+    window.extend_from_slice(&t);
+    window.extend_from_slice(&[0x55u8; 1024]);
+    let sf = lens_table::scan(&window).unwrap();
+    assert_eq!(sf[8], (lens_table::select_av(FOCALS[8]), 38));
+    // ambiguous or absent -> refused, never guessed
+    let mut twice = t.clone();
+    twice.extend_from_slice(&t);
+    assert!(lens_table::scan(&twice).is_err());
+    assert!(lens_table::scan(&[0x55u8; 4096]).is_err());
+}

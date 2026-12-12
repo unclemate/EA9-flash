@@ -91,6 +91,27 @@ fn set_hw_rejects_other_versions() {
 }
 
 #[test]
+fn two_exit_pupil_edits_both_survive() {
+    let state = read_state(&valid_app(), &blank_cfg());
+    let out = apply_changes(
+        &state,
+        &[
+            CfgChange::SetExitPupil { av: 5034, value: 650 },
+            CfgChange::SetExitPupil { av: 5546, value: 650 },
+        ],
+    )
+    .unwrap();
+    let mut r = [0xFF; 256];
+    r.copy_from_slice(&out[cfg::SLOT_CALR * 256..(cfg::SLOT_CALR + 1) * 256]);
+    let j = match cfg::decode_journal_row(&r) {
+        cfg::CfgValue::Journal(j) => j,
+        other => panic!("unexpected journal row {other:?}"),
+    };
+    assert_eq!(ea9up_core::cfg::journal_get(&j, 5034), Some(650));
+    assert_eq!(ea9up_core::cfg::journal_get(&j, 5546), Some(650));
+}
+
+#[test]
 fn an_active_sweep_refuses_every_change_except_reset() {
     let state = read_state(&valid_app(), &device_with_active_cal2());
     assert!(matches!(
@@ -160,7 +181,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &post_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
 
     // now flip one journal byte in the device's cfg: expect Verify
     let mut bad_cfg = post_cfg;
@@ -169,7 +190,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &bad_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    match verify_write(&mut p, &full_app, &expected_records, true) {
+    match verify_write(&mut p, &full_app, &expected_records, true, &|_| {}) {
         Err(Error::Verify { .. }) => {}
         other => panic!("expected Verify, got {:?}", other.map(|_| ())),
     }
@@ -189,7 +210,7 @@ fn verify_write_masks_the_log_window_for_debug_images() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &blank_cfg(), &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
 }
 
 #[test]

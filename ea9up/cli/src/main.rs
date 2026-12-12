@@ -82,7 +82,7 @@ fn usage() -> ! {
          \x20 flash <image> [--manifest M]   flash firmware (names from the sidecar are re-applied)\n\
          \x20 read-params                    show the device's parameters\n\
          \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
-         \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <focal>:<value>\n\
+         \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <f-stop>:<value>\n\
          \x20            --name <focal>:<name>  --scale <focal>:<value> (0 clears)\n\
          \x20 names <image> [--set <idx>=<name>] [--focal <idx>=<mm>] [--stop <idx>=<F>]\n\
          \x20   edit the sidecar's lens names, focals and dial stops\n\
@@ -272,10 +272,14 @@ fn cmd_read_params() -> Result<()> {
         } else if t == ea9up_core::cfg::T_CALRES {
             if let CfgValue::Journal(j) = v {
                 println!("exit-pupil journal (slot {slot}):");
-                for focal in ea9up_core::lens_table::FOCALS {
-                    if let Some(v) = ea9up_core::cfg::journal_get(&j, focal) {
-                        println!("  {focal:>4} mm -> {v}");
-                    }
+                // the journal is keyed by dial select_av -- print every
+                // entry as its f-number stop (garbage keys show as raw)
+                for &(k, v) in j.iter() {
+                    let label = match ea9up_core::lens_table::f_number_from_av(k) {
+                        Some(f) => format!("f/{f:.1}"),
+                        None => format!("{k} (raw key)"),
+                    };
+                    println!("  {label:>7} -> {v}");
                 }
             }
         } else if t == ea9up_core::cfg::T_NAME {
@@ -326,7 +330,14 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
         let version = p.check()?;
         pipeline::DeviceState { version, app: padded_app(&app), cfg: [0xFF; 4096] }
     } else {
-        pipeline::read_device(&mut p)?
+        // the big app-region dump of read_device wedges the device into
+        // fabricated-reply mode (2026-12-10) -- a wedged device ACKs the
+        // whole stream without programming a page.  Safe read: version
+        // from CHECK, cfg from a short dump, app = the image (which must
+        // match the installed firmware; verify_write proves it after)
+        let version = p.check()?;
+        let cfg = pipeline::dump_cfg(&mut p)?;
+        pipeline::DeviceState { version, app: padded_app(&app), cfg }
     };
     // a --name flag edits one entry of the device's existing table (an
     // empty name removes) -- it never rewrites the whole table
@@ -370,7 +381,7 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     // Pass 2: after replug, verify against the decoded records.
     let mut p2 = wait_for_device(120)?;
     progress_printer(&mut p2);
-    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, true)?;
+    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, true, &|_| {})?;
     println!("verified -- parameters written and flash checked");
     Ok(())
 }
@@ -464,10 +475,19 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
             "--exit-pupil" => {
                 let v = value(args, &mut i, "--exit-pupil")?;
                 let (f, val) = v.split_once(':').ok_or_else(|| {
-                    Error::Refused("--exit-pupil needs <focal>:<value>, e.g. 35:650".into())
+                    Error::Refused("--exit-pupil needs <f-stop>:<value>, e.g. 3.5:500 (the dial slot is identified by its f-number, not its focal)".into())
                 })?;
+                let stop: f64 = f
+                    .parse()
+                    .map_err(|_| Error::Refused(format!("bad f-stop {f:?}")))?;
+                let av = ea9up_core::lens_table::av_from_f_number(stop);
+                if !(4096..=7000).contains(&av) {
+                    return Err(Error::Refused(format!(
+                        "f-stop {stop} is not a dial preset slot"
+                    )));
+                }
                 out.push(CfgChange::SetExitPupil {
-                    focal: f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
+                    av,
                     value: val
                         .parse()
                         .map_err(|_| Error::Refused(format!("bad value {val:?}")))?,
@@ -514,7 +534,7 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         .into_iter()
         .map(|(t, v, _)| (t, v))
         .collect();
-    pipeline::verify_write(&mut p, &padded_app(&app), &expected, true)?;
+    pipeline::verify_write(&mut p, &padded_app(&app), &expected, true, &|_| {})?;
     println!("flash matches the image and the cfg decodes cleanly");
     Ok(())
 }
