@@ -17,7 +17,9 @@ fn main() {
     std::env::remove_var("WAYLAND_DISPLAY");
     rust_i18n::set_locale(&sys_locale_or_default());
 
-    let logo = ui::logo_image();
+    // the OS shows the icon on its own background: dark theme -> light glyph
+    let os_dark = os_theme_is_dark();
+    let logo = ui::logo_image(os_dark);
     let icon = egui::IconData {
         width: logo.width() as u32,
         height: logo.height() as u32,
@@ -48,6 +50,28 @@ fn sys_locale_or_default() -> String {
         .starts_with("zh")
         .then(|| "zh".to_string())
         .unwrap_or_else(|| "en".to_string())
+}
+
+/// OS theme detection: dark-light first (portal / registry / defaults),
+/// then gsettings directly -- X11 sessions without the portal report
+/// "light" even on a dark desktop.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn os_theme_is_dark() -> bool {
+    if dark_light::detect() == dark_light::Mode::Dark {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            if String::from_utf8_lossy(&out.stdout).contains("dark") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn install_fonts(cc: &eframe::CreationContext<'_>) {

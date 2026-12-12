@@ -17,3 +17,4 @@ sys-locale = "0.3"
 rfd = "0.15"
 sha2 = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+dark-light = "1"

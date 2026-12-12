@@ -113,9 +113,14 @@ fn card<R>(ui: &mut egui::Ui, dark: bool, body: impl FnOnce(&mut egui::Ui) -> R)
         .inner
 }
 
-/// The bundled logo (a 128px PNG distilled from logo.webp), decoded once.
-pub fn logo_image() -> egui::ColorImage {
-    let png = include_bytes!("../assets/logo.png");
+/// The bundled 128px logos, decoded once: the stock dark glyph for light
+/// surfaces, and a light glyph for dark ones (dark card / dark OS theme).
+pub fn logo_image(light_glyph: bool) -> egui::ColorImage {
+    let png: &[u8] = if light_glyph {
+        include_bytes!("../assets/logo-light.png")
+    } else {
+        include_bytes!("../assets/logo.png")
+    };
     let img = image::load_from_memory(png).expect("bundled logo.png is valid");
     let img = img.to_rgba8();
     egui::ColorImage::from_rgba_unmultiplied(
@@ -179,7 +184,8 @@ pub struct App {
     lang_zh: bool,
     dark: bool,
     show_about: bool,
-    logo_tex: Option<egui::TextureHandle>,
+    /// cached about-dialog logo, keyed by glyph variant
+    logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
     /// second so plugging the EA9 fills the table without a manual rescan
     poll_at: Instant,
@@ -693,10 +699,19 @@ impl eframe::App for App {
                 .resizable(false)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    let tex = self
-                        .logo_tex
-                        .get_or_insert_with(|| ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR))
-                    .clone();
+                    let want = self.dark; // dark card -> light glyph
+                    let tex = match &self.logo_tex {
+                        Some((d, t)) if *d == want => t.clone(),
+                        _ => {
+                            let t = ctx.load_texture(
+                                "logo",
+                                logo_image(want),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.logo_tex = Some((want, t.clone()));
+                            t
+                        }
+                    };
                     ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
                     ui.add_space(4.0_f32);
