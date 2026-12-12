@@ -1303,11 +1303,9 @@ impl App {
                         }
                         body.row(26.0_f32, |mut r| {
                             r.col(|ui| {
-                                ui.add_enabled(
-                                    !locked,
-                                    egui::TextEdit::singleline(&mut row.stop)
-                                        .desired_width(52.0),
-                                );
+                                // the dial stop is fixed: the user edits the
+                                // focal only, never the stop's AV code
+                                ui.label(egui::RichText::new(&row.stop).weak());
                             });
                             r.col(|ui| {
                                 ui.add_enabled(
