@@ -127,15 +127,16 @@ fn patch_focal_and_select_av_validate_ranges() {
 
 #[test]
 fn av_from_f_number_matches_the_select_av_grid() {
-    // non-override focals claim focal/10; the 7 overridden ones claim their
+    // non-override focals claim focal/10; the 8 overridden ones claim their
     // own stop (gen_optical.py's STOP_OVERRIDE) -- select_av is the truth
-    let overrides: [(u16, f64); 7] = [
+    let overrides: [(u16, f64); 8] = [
         (15, 1.6),
         (21, 2.0),
         (24, 2.2),
         (60, 6.3),
         (75, 7.1),
         (85, 8.0),
+        (105, 11.0),
         (135, 13.0),
     ];
     for f in FOCALS {
