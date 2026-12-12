@@ -24,14 +24,17 @@ const STOPS: [&str; 27] = [
 ];
 
 /// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
+/// Nominal labels only: the raw AV grid value 2^(n/6) would show 3.66
+/// for f/3.5 and 28.5 for f/29.
 fn stop_label(av: u16) -> String {
-    match lens_table::f_number_from_av(av) {
-        // one decimal below 10 (f/1.4 .. f/9.0); whole numbers above --
-        // the user reads and types f/10, not f/10.0
-        Some(f) if f >= 10.0 => format!("{}", f.floor() as i64),
-        Some(f) => format!("{f:.1}"),
-        None => String::new(),
+    for s in STOPS {
+        if let Ok(f) = s.trim_start_matches("f/").parse::<f64>() {
+            if lens_table::av_from_f_number(f) == av {
+                return s.trim_start_matches("f/").to_string();
+            }
+        }
     }
+    String::new()
 }
 
 pub enum Command {
@@ -1328,6 +1331,22 @@ fn localize_error(raw: &str) -> String {
         return t!("err_sidecar_drift").to_string();
     }
     raw.to_string()
+}
+
+#[cfg(test)]
+mod stop_label_tests {
+    use super::{stop_label, STOPS};
+
+    /// Nominal labels round-trip through the AV grid: the raw grid value
+    /// 2^(n/6) would render f/3.5 as "3.6" and f/29 as "28" (2026-12-12).
+    #[test]
+    fn every_stop_label_round_trips_through_av() {
+        for s in STOPS {
+            let f = s.trim_start_matches("f/").parse::<f64>().unwrap();
+            let av = ea9up_core::lens_table::av_from_f_number(f);
+            assert_eq!(stop_label(av), s.trim_start_matches("f/"), "label for {s}");
+        }
+    }
 }
 
 #[cfg(test)]
