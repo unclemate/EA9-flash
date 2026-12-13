@@ -1132,6 +1132,8 @@ impl App {
                     // bar from the first moment: the pre-flash check and the
                     // post-replug verify both feed it via dump() callbacks
                     if !matches!(self.phase, Phase::Flashed) {
+                        // percentage text sits on the ACCENT fill: force light text
+                        ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
                         ui.add(
                             egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
                                 .fill(ACCENT)
@@ -1157,6 +1159,7 @@ impl App {
                     }
                 }
                 _ if self.flash_ok => {
+                    ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
                     ui.add(
                         egui::ProgressBar::new(1.0).fill(ACCENT).show_percentage(),
                     );
