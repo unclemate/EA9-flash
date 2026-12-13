@@ -269,13 +269,34 @@ fn cmd_read_params() -> Result<()> {
                 println!("hardware version {hw} (slot {slot})");
             }
         } else if t == ea9up_core::cfg::T_CAL {
-            println!("calibration sweep state {v:?} (slot {slot})");
+            match v {
+                CfgValue::Pair(v1, v2) => {
+                    let s = ea9up_core::cfg::decode_cal_sweep(v1, v2);
+                    let stage = if s.idx < 7 { "stage1" } else { "stage2" };
+                    println!(
+                        "exit-pupil sweep in flight: focal {} mm, round {}/9 ({}) \
+                         candidate retries {}, idle boots {}, best {} (score {}{}) \
+                         (slot {slot})",
+                        s.focal,
+                        s.idx + 1,
+                        stage,
+                        s.retries,
+                        s.idle,
+                        s.best,
+                        s.best_score,
+                        if s.best_score == 0xFFFF { ", none scored" } else { "" },
+                    );
+                }
+                other => println!("calibration sweep state {other:?} (slot {slot})"),
+            }
         } else if t == ea9up_core::cfg::T_CALRES {
             if let CfgValue::Journal(j) = v {
                 println!("exit-pupil journal (slot {slot}):");
                 // the journal is keyed by dial select_av -- print every
-                // entry as its f-number stop (garbage keys show as raw)
-                for &(k, v) in j.iter() {
+                // entry as its f-number stop (garbage keys show as raw);
+                // the (0, 0) leading pair is the firmware's reset
+                // tombstone, not an entry
+                for &(k, v) in j.iter().filter(|&&e| e != (0, 0)) {
                     let label = match ea9up_core::lens_table::f_number_from_av(k) {
                         Some(f) => format!("f/{f:.1}"),
                         None => format!("{k} (raw key)"),

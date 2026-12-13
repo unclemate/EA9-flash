@@ -65,8 +65,12 @@ pub fn decode_row(row: &[u8; ROW_BYTES]) -> Option<(u32, CfgValue)> {
 /// The CALR journal row has NO type word (cfg.c cfg_cal_put): entries of
 /// two separate u32 words [focal, value] from word 0, latest wins.  A
 /// torn entry (focal written, value not) reads as absent, like on device.
+/// A key-0 pair is the firmware's reset tombstone: never an entry, but it
+/// must survive a decode-rewrite cycle, so it is carried back as the
+/// first element -- encode_calr accepts it there and nowhere else.
 pub fn decode_journal_row(row: &[u8; ROW_BYTES]) -> CfgValue {
     let mut entries = Vec::new();
+    let mut tombstone = false;
     let mut w = 0;
     while w + 2 <= ROW_WORDS {
         let focal = word(row, w);
@@ -74,16 +78,21 @@ pub fn decode_journal_row(row: &[u8; ROW_BYTES]) -> CfgValue {
         if focal == u32::MAX {
             break;
         }
-        // focal 0 is never a real entry (FOCALS start at 14): it is what a
-        // zeroed-out row reads as, and entries of zeros must not count
-        // toward the journal or block a rewrite
+        // focal 0 is never a real entry (FOCALS start at 14); a blank
+        // row reads as zeros, and entries of zeros must not count toward
+        // the journal or block a rewrite
         if focal == 0 {
-            break;
+            tombstone = true;
+            w += 2;
+            continue;
         }
         if value != u32::MAX {
             entries.push((focal as u16, value as u16));
         }
         w += 2;
+    }
+    if tombstone {
+        entries.insert(0, (0, 0));
     }
     CfgValue::Journal(entries)
 }
@@ -294,7 +303,26 @@ pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
             entries.len()
         )));
     }
-    for &(focal, value) in entries {
+    // the firmware's reset tombstone: exactly one leading pair, if present
+    let had_tomb = entries.first() == Some(&(0, 0));
+    if !had_tomb && entries.iter().any(|&e| e == (0, 0)) {
+        return Err(Error::Refused(
+            "a (0, 0) tombstone may only be the first entry".into(),
+        ));
+    }
+    let body = if had_tomb { &entries[1..] } else { entries };
+    if body.len() + usize::from(had_tomb) > 16 {
+        return Err(Error::Refused(format!(
+            "{} journal entries exceed the 16-entry row",
+            body.len()
+        )));
+    }
+    let mut words = Vec::with_capacity((body.len() + usize::from(had_tomb)) * 2);
+    if had_tomb {
+        words.push(0u32);
+        words.push(0u32);
+    }
+    for &(focal, value) in body {
         if focal == 0 {
             return Err(Error::Refused(format!(
                 "focal {} is not a usable lens-table key (0 is never real)",
@@ -308,8 +336,7 @@ pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
             )));
         }
     }
-    let mut words = Vec::with_capacity(entries.len() * 2);
-    for &(focal, value) in entries {
+    for &(focal, value) in body {
         words.push(focal as u32);
         words.push(value as u32);
     }
@@ -322,6 +349,30 @@ pub fn journal_get(entries: &[(u16, u16)], focal: u16) -> Option<u16> {
         .rev()
         .find(|&&(f, _)| f == focal)
         .map(|&(_, v)| v)
+}
+
+/// The in-flight exit-pupil sweep state, packed by the firmware
+/// (lens_cal.c persist): v1 = focal | idx<<9 | retries<<13 | idle<<15 |
+/// best<<20, v2 = best score (0xFFFF = no scored window yet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalSweep {
+    pub focal: u16,
+    pub idx: u8,
+    pub retries: u8,
+    pub idle: u8,
+    pub best: u16,
+    pub best_score: u16,
+}
+
+pub fn decode_cal_sweep(v1: u32, v2: u32) -> CalSweep {
+    CalSweep {
+        focal: (v1 & 0x1FF) as u16,
+        idx: ((v1 >> 9) & 0xF) as u8,
+        retries: ((v1 >> 13) & 3) as u8,
+        idle: ((v1 >> 15) & 0x1F) as u8,
+        best: ((v1 >> 20) & 0x7FF) as u16,
+        best_score: v2 as u16,
+    }
 }
 
 /// New cfg region: unchanged slots byte-identical, changed slots replaced

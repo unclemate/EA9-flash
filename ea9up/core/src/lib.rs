@@ -12,6 +12,25 @@ mod tests {
         assert_eq!(super::consts::CFG_BASE - super::consts::APP_BASE, 0x17000);
         assert_eq!(super::consts::APP_MAX, 0x17000);
     }
+
+    // The sweep decode must mirror the firmware's packing exactly
+    // (lens_cal.c persist), or the reported round/candidate lies.
+    #[test]
+    fn cal_sweep_decode_matches_firmware_packing() {
+        let v1 = 35u32 | 3 << 9 | 1 << 13 | 2 << 15 | 650 << 20;
+        let s = super::cfg::decode_cal_sweep(v1, 12_345);
+        assert_eq!(
+            s,
+            super::cfg::CalSweep {
+                focal: 35,
+                idx: 3,
+                retries: 1,
+                idle: 2,
+                best: 650,
+                best_score: 12_345
+            }
+        );
+    }
 }
 pub mod bootproto;
 pub mod transport;

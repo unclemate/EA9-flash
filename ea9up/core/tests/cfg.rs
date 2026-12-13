@@ -94,6 +94,26 @@ fn a_torn_cal_entry_reads_as_absent() {
 }
 
 #[test]
+fn a_tombstone_does_not_stop_the_scan_and_survives_a_rewrite() {
+    // the firmware keeps its reset tombstone (key 0) in word 0 and lays
+    // entries behind it (cfg.c compaction): the decoder must read them
+    // and a host rewrite must carry the tombstone back (else the device
+    // resurrects the entries the reset buried)
+    let row = cfg::encode_calr(&[(0, 0), (50, 700), (35, 650)]).unwrap();
+    let cfg::CfgValue::Journal(j) = cfg::decode_journal_row(&row) else {
+        panic!("expected Journal");
+    };
+    assert_eq!(j.first(), Some(&(0, 0)));
+    assert_eq!(cfg::journal_get(&j, 50), Some(700));
+    assert_eq!(cfg::journal_get(&j, 35), Some(650));
+    // a (0, 0) anywhere but the front is refused, not silently dropped
+    assert!(matches!(
+        cfg::encode_calr(&[(50, 700), (0, 0)]),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
 fn encode_calr_rejects_out_of_range_values_and_focals() {
     assert!(matches!(
         cfg::encode_calr(&[(50, 199)]),
