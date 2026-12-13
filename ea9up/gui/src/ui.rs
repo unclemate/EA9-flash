@@ -1133,12 +1133,14 @@ impl App {
                     // post-replug verify both feed it via dump() callbacks
                     if !matches!(self.phase, Phase::Flashed) {
                         // percentage text sits on the ACCENT fill: force light text
-                        ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
-                        ui.add(
-                            egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
-                                .fill(ACCENT)
-                                .show_percentage(),
-                        );
+                        ui.scope(|ui| {
+                            ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
+                            ui.add(
+                                egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
+                                    .fill(ACCENT)
+                                    .show_percentage(),
+                            );
+                        });
                     }
                     if matches!(self.phase, Phase::Replug) {
                         if self.write_pass {
@@ -1159,10 +1161,12 @@ impl App {
                     }
                 }
                 _ if self.flash_ok => {
-                    ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
-                    ui.add(
-                        egui::ProgressBar::new(1.0).fill(ACCENT).show_percentage(),
-                    );
+                    ui.scope(|ui| {
+                        ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
+                        ui.add(
+                            egui::ProgressBar::new(1.0).fill(ACCENT).show_percentage(),
+                        );
+                    });
                     ui.label(t!("flash_done"));
                 }
                 _ => {}
