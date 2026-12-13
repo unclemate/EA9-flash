@@ -877,6 +877,9 @@ fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> 
                 disconnected = true;
                 std::thread::sleep(Duration::from_secs(1));
             }
+            // during enumeration the node is briefly root-owned before the
+            // udev rule applies -- wait for the rule, don't fail the flash
+            Err(Error::Permission) => std::thread::sleep(Duration::from_secs(1)),
             Err(e) => return Err(e),
         }
     }
