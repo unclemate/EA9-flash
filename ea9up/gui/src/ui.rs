@@ -555,6 +555,12 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     };
                     let version = match p.check() {
                         Ok(v) => v,
+                        // just-replugged device can drop USB once more; the
+                        // next auto-poll rescans -- never show it as an error
+                        Err(e) if hid_disconnect(&e) => {
+                            let _ = tx.send(Msg::NoDevice);
+                            continue;
+                        }
                         Err(e) => {
                             report(&tx, &e);
                             continue;
@@ -653,6 +659,9 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                                     _ => None,
                                 }),
                         });
+                    }
+                    Err(e) if hid_disconnect(&e) => {
+                        let _ = tx.send(Msg::NoDevice);
                     }
                     Err(e) => report(&tx, &e),
                     }
@@ -842,7 +851,7 @@ fn verify_after_replug(
     for _ in 0..5 {
         match verify(&mut p).and_then(|_| p.check()) {
             Ok(v) => return Ok(v),
-            Err(e @ Error::Timeout) => last = e,
+            Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => last = e,
             Err(e) => return Err(e),
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -872,6 +881,13 @@ fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> 
         }
     }
     Err(Error::Timeout)
+}
+
+/// hidapi disconnect/poll errors surface as Protocol -- a device that just
+/// (re)enumerated may drop USB once more while its app firmware boots; the
+/// next poll picks it back up, so these are transient.
+fn hid_disconnect(e: &Error) -> bool {
+    matches!(e, Error::Protocol(m) if m.contains("disconnect") || m.contains("poll error"))
 }
 
 fn padded(app: &[u8]) -> Vec<u8> {
