@@ -200,6 +200,10 @@ pub struct App {
     hw_sel: u32,
     hw_edited: bool,
     device_journal: Option<Vec<(u16, u16)>>,
+    /// the device's NAM2/DFS2 rows still carry the pre-migration focal
+    /// keys: writing names/scales now would overwrite them with the
+    /// table's (blank) view before the firmware can migrate them
+    cfg_keys_legacy: bool,
     /// the next Params reply comes from a fresh connection: seed the
     /// table OVERWRITE-style so it shows the ring's real config
     fresh_connect: bool,
@@ -273,6 +277,7 @@ impl App {
             hw_sel: 2,
             hw_edited: false,
             device_journal: None,
+            cfg_keys_legacy: false,
             fresh_connect: false,
             write_pass: false,
             slot_table: None,
@@ -344,19 +349,6 @@ impl App {
                         self.slot_table = slot_focals.clone();
                         self.table_dirty = false;
                     }
-                    let effs: Vec<u16> = self
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| {
-                            r.user_focal
-                                .trim()
-                                .parse::<u16>()
-                                .ok()
-                                .filter(|f| (10..=1000).contains(f) && *f != FOCALS[i])
-                                .unwrap_or(FOCALS[i])
-                        })
-                        .collect();
                     // a fresh connection seeds the table OVERWRITE-style so
                     // the params bar shows the ring's real config; later
                     // refreshes (queued rescans, a replug poll) seed
@@ -391,16 +383,18 @@ impl App {
                     // for, but never blanks a cell the device lacks -- the
                     // table is the write authority, and a display refresh
                     // (which races the user's typing) must not erase input
+                    // cfg records are keyed by the table entry's dial code,
+                    // so names/scales seed off the same avs the journal does
                     for (i, row) in self.rows.iter_mut().enumerate() {
-                        let f = effs[i];
+                        let key = avs[i];
                         if fresh {
                             if let Some(v) = dev_xpd(avs[i]) {
                                 row.xpd = v.to_string();
                             }
-                            if let Some(n) = dev_name(f) {
+                            if let Some(n) = dev_name(key) {
                                 row.name = n;
                             }
-                            if let Some(v) = dev_scale(f) {
+                            if let Some(v) = dev_scale(key) {
                                 row.scale = v.to_string();
                             }
                         } else {
@@ -409,16 +403,21 @@ impl App {
                                     dev_xpd(avs[i]).map(|v| v.to_string()).unwrap_or_default();
                             }
                             if row.name.trim().is_empty() {
-                                row.name = dev_name(f).unwrap_or_default();
+                                row.name = dev_name(key).unwrap_or_default();
                             }
                             if row.scale.trim().is_empty() {
                                 row.scale =
-                                    dev_scale(f).map(|v| v.to_string()).unwrap_or_default();
+                                    dev_scale(key).map(|v| v.to_string()).unwrap_or_default();
                             }
                         }
                     }
                     self.device_journal = journal;
                     self.device_hw = hw;
+                    // pre-migration rows read as focal keys (<4096): the
+                    // device still runs firmware without the key migration
+                    self.cfg_keys_legacy =
+                        names.iter().any(|&(k, _)| k < 4096)
+                            || scales.iter().any(|&(k, _)| k < 4096);
                     // the radio follows the device until the user picks one;
                     // an unset row means the firmware default (2)
                     if !self.hw_edited {
@@ -1368,7 +1367,15 @@ impl App {
         }
         match self.collect_changes() {
             Err(e) => self.last_error = Some(e),
-            Ok(changes) => {
+            Ok(mut changes) => {
+                // the device's name/scale rows still carry focal keys: the
+                // write pass would lay the table's (blank) view over them
+                // before the firmware ever migrates them -- flash only,
+                // and the post-reboot rescan shows the migrated rows
+                if self.cfg_keys_legacy {
+                    changes.retain(|c| !matches!(c, CfgChange::SetNames(_) | CfgChange::SetScales(_)));
+                    self.last_error = Some(t!("legacy_cfg_refuse").to_string());
+                }
                 self.phase = Phase::Working;
                 self.progress = 0.0;
                 self.flash_ok = false;
@@ -1452,25 +1459,11 @@ impl App {
                     return;
                 }
             };
-            let user_select_av = if r.stop.trim().is_empty() {
-                None
-            } else {
-                match r.stop.trim().parse::<f64>() {
-                    Ok(f) if f > 0.0 => {
-                        // >= 10 is typed in whole stops: drop the fraction
-                        let f = if f >= 10.0 { f.floor() } else { f };
-                        let av = lens_table::av_from_f_number(f);
-                        if av == lens_table::select_av(FOCALS[i]) {
-                            None
-                        } else {
-                            Some(av)
-                        }
-                    }
-                    _ => {
-                        self.last_error =
-                            Some(format!("{} ({})", t!("stop_invalid"), STOPS[i]));
-                        return;
-                    }
+            let user_select_av = match Self::parse_stop_av(r, i) {
+                Ok(v) => v.filter(|&av| av != lens_table::select_av(FOCALS[i])),
+                Err(e) => {
+                    self.last_error = Some(e);
+                    return;
                 }
             };
             let eff_av = user_select_av.unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
@@ -1503,30 +1496,58 @@ impl App {
         }
     }
 
+    /// A row's effective cfg key: the dial code the flashed table entry
+    /// will carry (the firmware looks cfg records up by select_av, so a
+    /// patched stop moves the key with it).  None = the stock stop.
+    fn parse_stop_av(r: &RowEdit, i: usize) -> std::result::Result<Option<u16>, String> {
+        if r.stop.trim().is_empty() {
+            return Ok(None);
+        }
+        match r.stop.trim().parse::<f64>() {
+            Ok(f) if f > 0.0 => {
+                // >= 10 is typed in whole stops: drop the fraction
+                let f = if f >= 10.0 { f.floor() } else { f };
+                Ok(Some(lens_table::av_from_f_number(f)))
+            }
+            _ => Err(format!("{} ({})", t!("stop_invalid"), STOPS[i])),
+        }
+    }
+
     /// Validate the table and turn it into cfg changes -- empty when the
     /// table matches the device (the flash pass then runs alone).  Errors
     /// name the offending row BEFORE any byte leaves.
     fn collect_changes(&self) -> std::result::Result<Vec<CfgChange>, String> {
         let mut changes = Vec::new();
-        // write the name table only when it differs from the device's, so an
-        // exit-pupil-only edit never wipes stored names
-        let mut effs = Vec::with_capacity(self.rows.len());
+        // The cfg keys are each slot's effective dial code; two slots on
+        // one code would share (and lose) records, so duplicates refuse
+        // here just like in the sidecar.
+        let mut eff_avs = Vec::with_capacity(self.rows.len());
+        let mut seen_avs = std::collections::HashSet::new();
         for (i, r) in self.rows.iter().enumerate() {
             match r.user_focal.trim().parse::<u16>() {
-                Ok(f) if (10..=1000).contains(&f) => {
-                    effs.push(if f != FOCALS[i] { f } else { FOCALS[i] })
-                }
+                Ok(f) if (10..=1000).contains(&f) => {}
                 _ => {
                     return Err(format!("{} ({})", t!("focal_invalid"), STOPS[i]));
                 }
             }
+            let eff_av = Self::parse_stop_av(r, i)?
+                .unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
+            if !seen_avs.insert(eff_av) {
+                let stop = if r.stop.trim().is_empty() {
+                    STOPS[i].to_string()
+                } else {
+                    r.stop.trim().to_string()
+                };
+                return Err(t!("av_duplicate", stop = stop).to_string());
+            }
+            eff_avs.push(eff_av);
         }
         let names: Vec<(u16, String)> = self
             .rows
             .iter()
             .enumerate()
             .filter(|&(_, r)| !r.name.trim().is_empty())
-            .map(|(i, r)| (effs[i], r.name.trim().to_string()))
+            .map(|(i, r)| (eff_avs[i], r.name.trim().to_string()))
             .collect();
         // always write what the screen shows: the table is authoritative,
         // never merge silently with what the device happens to hold
@@ -1540,10 +1561,10 @@ impl App {
             .map(|(i, r)| {
                 let s = r.scale.trim();
                 if s.is_empty() {
-                    return Ok((effs[i], 0));
+                    return Ok((eff_avs[i], 0));
                 }
                 s.parse::<u16>()
-                    .map(|v| (effs[i], v))
+                    .map(|v| (eff_avs[i], v))
                     .map_err(|_| format!("{} ({})", t!("scale_invalid"), STOPS[i]))
             })
             .collect::<std::result::Result<_, _>>()?;

@@ -83,7 +83,8 @@ fn usage() -> ! {
          \x20 read-params                    show the device's parameters\n\
          \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
          \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <f-stop>:<value>\n\
-         \x20            --name <focal>:<name>  --scale <focal>:<value> (0 clears)\n\
+         \x20            --name <av>:<name>  --scale <av>:<value> (0 clears)\n\
+         \x20            (av = the lens table's dial code, 4096..=7000)\n\
          \x20 names <image> [--set <idx>=<name>] [--focal <idx>=<mm>] [--stop <idx>=<F>]\n\
          \x20   edit the sidecar's lens names, focals and dial stops\n\
          \x20 global: --log-level <error|warn|info|debug|trace>  (default: DEBUG in debug builds, INFO in release)"
@@ -290,16 +291,16 @@ fn cmd_read_params() -> Result<()> {
     }
     let names = ea9up_core::cfg::decode_names(&st.cfg);
     if !names.is_empty() {
-        println!("lens names (host table):");
-        for (focal, name) in names {
-            println!("  {focal:>4} mm -> {name}");
+        println!("lens names (host table, keyed by dial code):");
+        for (av, name) in names {
+            println!("  av {av:>4} -> {name}");
         }
     }
     let scales = ea9up_core::cfg::decode_scales(&st.cfg);
     if !scales.is_empty() {
-        println!("defocus scales (host table):");
-        for (focal, scale) in scales {
-            println!("  {focal:>4} mm -> {scale}");
+        println!("defocus scales (host table, keyed by dial code):");
+        for (av, scale) in scales {
+            println!("  av {av:>4} -> {scale}");
         }
     }
     Ok(())
@@ -337,6 +338,23 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
         // match the installed firmware; verify_write proves it after)
         let version = p.check()?;
         let cfg = pipeline::dump_cfg(&mut p)?;
+        // a pre-migration device keys its name/scale rows by focal: writing
+        // them now would bury the records before the firmware can migrate
+        // them -- flash the new firmware first, then write parameters
+        let legacy = ea9up_core::cfg::decode_names(&cfg).iter().any(|&(k, _)| k < 4096)
+            || ea9up_core::cfg::decode_scales(&cfg).iter().any(|&(k, _)| k < 4096);
+        if legacy
+            && changes
+                .iter()
+                .any(|c| matches!(c, CfgChange::SetNames(_) | CfgChange::SetScales(_)))
+        {
+            return Err(Error::Refused(
+                "the device's name/scale tables still use the old focal keys -- \
+                 flash the new firmware first (it migrates them at boot), \
+                 then write parameters"
+                    .into(),
+            ));
+        }
         pipeline::DeviceState { version, app: padded_app(&app), cfg }
     };
     // a --name flag edits one entry of the device's existing table (an
@@ -464,13 +482,18 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
             "--reset-cal" => out.push(CfgChange::ResetCal),
             "--name" => {
                 let v = value(args, &mut i, "--name")?;
-                let (f, name) = v.split_once(':').ok_or_else(|| {
-                    Error::Refused("--name needs <focal>:<name>, e.g. 35:Summicron (an empty name removes)".into())
+                let (k, name) = v.split_once(':').ok_or_else(|| {
+                    Error::Refused("--name needs <av>:<name>, e.g. 5034:Summicron (an empty name removes)".into())
                 })?;
-                names.push((
-                    f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
-                    name.to_string(),
-                ));
+                let av: u16 = k
+                    .parse()
+                    .map_err(|_| Error::Refused(format!("bad dial code {k:?}")))?;
+                if !ea9up_core::cfg::valid_cfg_key(av) {
+                    return Err(Error::Refused(format!(
+                        "{av} is not a lens-table dial code (records are keyed by select_av, av >= 4096)"
+                    )));
+                }
+                names.push((av, name.to_string()));
             }
             "--exit-pupil" => {
                 let v = value(args, &mut i, "--exit-pupil")?;
@@ -495,11 +518,19 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
             }
             "--scale" => {
                 let v = value(args, &mut i, "--scale")?;
-                let (f, val) = v.split_once(':').ok_or_else(|| {
-                    Error::Refused("--scale needs <focal>:<value>, e.g. 35:21 (0 clears)".into())
+                let (k, val) = v.split_once(':').ok_or_else(|| {
+                    Error::Refused("--scale needs <av>:<value>, e.g. 5034:21 (0 clears)".into())
                 })?;
+                let av: u16 = k
+                    .parse()
+                    .map_err(|_| Error::Refused(format!("bad dial code {k:?}")))?;
+                if !ea9up_core::cfg::valid_cfg_key(av) {
+                    return Err(Error::Refused(format!(
+                        "{av} is not a lens-table dial code (records are keyed by select_av, av >= 4096)"
+                    )));
+                }
                 scales.push((
-                    f.parse().map_err(|_| Error::Refused(format!("bad focal {f:?}")))?,
+                    av,
                     val.parse().map_err(|_| Error::Refused(format!("bad value {val:?}")))?,
                 ));
             }

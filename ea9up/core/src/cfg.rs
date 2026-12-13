@@ -140,16 +140,23 @@ pub fn decode_names(region: &[u8; REGION_BYTES]) -> Vec<(u16, String)> {
     out
 }
 
-/// Encode the name rows for `entries` (focal must be nonzero -- it keys
-/// the firmware's lookup by the table's focal_mm, which a sidecar may
-/// have patched; name at most NAME_MAX bytes).  Returns (slot, row) pairs for rows 6..=14; rows
+/// The dial-code cfg key the firmware looks records up by: any dial code
+/// the sidecar would patch into a table entry (av >= 4096, never the
+/// f/1.2 hardware-switch code) -- the same rule `Sidecar::validate` uses.
+pub fn valid_cfg_key(key: u16) -> bool {
+    key >= 4096 && key != crate::lens_table::HW_SWITCH_AV
+}
+
+/// Encode the name rows for `entries` (the key is the table entry's
+/// select_av, which the firmware's lookup uses; name at most NAME_MAX
+/// bytes).  Returns (slot, row) pairs for rows 6..=14; rows
 /// with no entries come back blank, so a removed name really disappears.
 pub fn encode_names(entries: &[(u16, String)]) -> Result<Vec<(usize, [u8; ROW_BYTES])>> {
     let mut rows = vec![[0xFF; ROW_BYTES]; NAME_ROWS];
-    for (focal, name) in entries {
-        if *focal == 0 {
+    for (key, name) in entries {
+        if !valid_cfg_key(*key) {
             return Err(Error::Refused(format!(
-                "focal {focal} is not a usable lens-table key (0 is never real)"
+                "key {key} is not a lens-table dial code (records are keyed by select_av)"
             )));
         }
         let bytes = name.as_bytes();
@@ -203,14 +210,14 @@ pub fn decode_scales(region: &[u8; REGION_BYTES]) -> Vec<(u16, u16)> {
     out
 }
 
-/// Encode the scale row for `entries` (focal must be nonzero;
-/// no entries -- or every scale 0 -- come back as a blank row, so a
-/// cleared scale really clears).
+/// Encode the scale row for `entries` (each key must be a lens-table
+/// dial code; no entries -- or every scale 0 -- come back as a blank
+/// row, so a cleared scale really clears).
 pub fn encode_scales(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
-    for &(focal, _) in entries {
-        if focal == 0 {
+    for &(key, _) in entries {
+        if !valid_cfg_key(key) {
             return Err(Error::Refused(format!(
-                "focal {focal} is not a usable lens-table key (0 is never real)"
+                "key {key} is not a lens-table dial code (records are keyed by select_av)"
             )));
         }
     }

@@ -1,6 +1,6 @@
 use ea9up_core::cfg;
 use ea9up_core::error::Error;
-use ea9up_core::lens_table::FOCALS;
+use ea9up_core::lens_table::{self, FOCALS};
 
 fn blank_row() -> [u8; 256] {
     [0xFF; 256]
@@ -147,8 +147,8 @@ fn decode_region_lists_non_blank_slots() {
 fn names_roundtrip_through_a_region() {
     let mut region = [0xFF; cfg::REGION_BYTES];
     let entries = vec![
-        (FOCALS[0], "Summicron 50/2".to_string()),
-        (FOCALS[1], "a".repeat(cfg::NAME_MAX)),
+        (lens_table::select_av(FOCALS[0]), "Summicron 50/2".to_string()),
+        (lens_table::select_av(FOCALS[1]), "a".repeat(cfg::NAME_MAX)),
     ];
     for (slot, row) in cfg::encode_names(&entries).unwrap() {
         region[slot * cfg::ROW_BYTES..(slot + 1) * cfg::ROW_BYTES].copy_from_slice(&row);
@@ -164,7 +164,7 @@ fn names_roundtrip_through_a_region() {
     assert!(cfg::decode_names(&cleared).is_empty());
 
     // limits fail loud
-    assert!(cfg::encode_names(&[(FOCALS[0], "x".repeat(cfg::NAME_MAX + 1).to_string())]).is_err());
+    assert!(cfg::encode_names(&[(lens_table::select_av(FOCALS[0]), "x".repeat(cfg::NAME_MAX + 1).to_string())]).is_err());
     assert!(cfg::encode_names(&[(0, "no".to_string())]).is_err());
 
     // verify sees the rows as raw records, not invented single values
@@ -174,7 +174,11 @@ fn names_roundtrip_through_a_region() {
 
 #[test]
 fn scales_roundtrip_through_a_region() {
-    let entries: Vec<(u16, u16)> = FOCALS.iter().step_by(9).map(|&f| (f, f as u16 + 7)).collect();
+    let entries: Vec<(u16, u16)> = FOCALS
+        .iter()
+        .step_by(9)
+        .map(|&f| (lens_table::select_av(f), f as u16 + 7))
+        .collect();
     let mut region = [0xFF; cfg::REGION_BYTES];
     region[cfg::SLOT_SCALE * cfg::ROW_BYTES
         ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
@@ -190,39 +194,52 @@ fn scales_roundtrip_through_a_region() {
         .copy_from_slice(&cfg::encode_scales(&[]).unwrap());
     assert!(cfg::decode_scales(&cleared).is_empty());
 
-    // all 27 focals fit in the one row
-    let all: Vec<(u16, u16)> = FOCALS.iter().enumerate().map(|(i, &f)| (f, i as u16 + 1)).collect();
+    // all 27 dial codes fit in the one row
+    let all: Vec<(u16, u16)> = FOCALS
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| (lens_table::select_av(f), i as u16 + 1))
+        .collect();
     let row = cfg::encode_scales(&all).unwrap();
-    assert_eq!(row[4], FOCALS[0] as u8, "first focal lands at word 1");
+    assert_eq!(
+        row[4],
+        lens_table::select_av(FOCALS[0]) as u8,
+        "first dial code lands at word 1"
+    );
     let mut region2 = [0xFF; cfg::REGION_BYTES];
     region2[cfg::SLOT_SCALE * cfg::ROW_BYTES
         ..(cfg::SLOT_SCALE + 1) * cfg::ROW_BYTES]
         .copy_from_slice(&row);
     assert_eq!(cfg::decode_scales(&region2).len(), FOCALS.len());
 
-    // limits fail loud: an unknown focal is refused
+    // limits fail loud: a non-dial-code key is refused
     assert!(cfg::encode_scales(&[(0, 21)]).is_err());
 }
 
 #[test]
-fn encoders_accept_custom_focal_keys() {
-    // a user-patched focal (not in FOCALS) must still key the cfg tables:
-    // the firmware looks these up by the table's (patched) focal_mm
-    let entries = vec![(55u16, "custom".to_string())];
-    let rows = cfg::encode_names(&entries).unwrap();
-    assert_eq!(rows.len(), cfg::NAME_ROWS);
-    let scale_row = cfg::encode_scales(&[(55, 12)]).unwrap();
+fn encoders_key_by_dial_codes_only() {
+    // the firmware looks name/scale records up by the table entry's
+    // select_av -- focal keys (ea9up <= v0.2) are refused outright, and
+    // only dial codes pass
+    let av = lens_table::select_av(FOCALS[0]);
+    assert!(cfg::encode_names(&[(av, "by dial code".to_string())]).is_ok());
+    let scale_row = cfg::encode_scales(&[(av, 12)]).unwrap();
     let mut region = [0xFF; cfg::REGION_BYTES];
     let slot = cfg::SLOT_SCALE * cfg::ROW_BYTES;
     region[slot..slot + cfg::ROW_BYTES].copy_from_slice(&scale_row);
-    assert_eq!(cfg::decode_scales(&region), [(55, 12)]);
-    let journal_row = cfg::encode_calr(&[(55, 650)]).unwrap();
+    assert_eq!(cfg::decode_scales(&region), [(av, 12)]);
+
+    // a focal is never a valid key
+    assert!(cfg::encode_names(&[(55, "custom".to_string())]).is_err());
+    assert!(cfg::encode_scales(&[(55, 12)]).is_err());
+    // nor the f/1.2 hardware-switch code
+    assert!(cfg::encode_names(&[(lens_table::HW_SWITCH_AV, "x".into())]).is_err());
+    assert!(cfg::encode_scales(&[(lens_table::HW_SWITCH_AV, 1)]).is_err());
+    // the xpd journal keeps its own key rules (dial codes and legacy focals)
+    let journal_row = cfg::encode_calr(&[(av, 650)]).unwrap();
     let cfg::CfgValue::Journal(j) = cfg::decode_journal_row(&journal_row) else {
         panic!("journal decode");
     };
-    assert_eq!(cfg::journal_get(&j, 55), Some(650));
-    // focal 0 is never real
-    assert!(cfg::encode_names(&[(0, "x".into())]).is_err());
-    assert!(cfg::encode_scales(&[(0, 1)]).is_err());
+    assert_eq!(cfg::journal_get(&j, av), Some(650));
     assert!(cfg::encode_calr(&[(0, 650)]).is_err());
 }
