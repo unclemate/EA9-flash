@@ -72,6 +72,31 @@ fn init_logging() {
     if let Some(l) = level {
         b.parse_filters(&l);
     }
+    // windows_subsystem hides stdout in release builds: log to a file there
+    // so flash problems are diagnosable on user machines
+    if cfg!(all(target_os = "windows", not(debug_assertions))) {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::temp_dir().join("ea9up.log"))
+            .ok();
+        if let Some(f) = f {
+            b.target(env_logger::Target::Pipe(Box::new(f)));
+        }
+    }
+    // default hook writes to stderr -- invisible on Windows release; mirror
+    // panics into the logger so ea9up.log carries payload and location
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let loc = info.location().map(|l| l.to_string()).unwrap_or_else(|| "?".into());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>().map(|s| *s)
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic");
+        log::error!("panic at {loc}: {payload}");
+    }));
     b.format(|buf, rec| {
         let (file, line) = (
             rec.file().unwrap_or("?").trim_end_matches(".rs"),

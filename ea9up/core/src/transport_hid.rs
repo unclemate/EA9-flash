@@ -26,7 +26,12 @@ fn api() -> Result<std::sync::MutexGuard<'static, hidapi::HidApi>> {
 pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
     let mut api = api()?;
     let _ = api.reset_devices(); // clear stale entries from previous scans
-    api.add_devices(vid, pid).map_err(hid_err)?;
+    api.add_devices(vid, pid).map_err(|e| {
+        // the device can vanish between listing and descriptor read
+        // (ioctl(GRDESCSIZE) on a gone hidraw node) -- that is a plain
+        // disconnect, not a protocol failure
+        if vanished(&e.to_string()) { Error::NoDevice } else { hid_err(e) }
+    })?;
     let mut found = Vec::new();
     for d in api.device_list() {
         if d.vendor_id() == vid && d.product_id() == pid {
@@ -40,6 +45,7 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
         1 => {}
         _ => return Err(Error::MultipleDevices(found)),
     }
+    log::debug!("HID open: opening path {:?}", found[0]);
     // open the enumerated PATH, not vid/pid again: on Windows one physical
     // device can list several HID collections, so a vid/pid re-open would
     // race whichever entry hidapi picks first
@@ -49,11 +55,20 @@ pub fn open(vid: u16, pid: u16) -> Result<HidTransport> {
     Ok(HidTransport { dev })
 }
 
+/// Error texts that mean "the device is gone": enumeration raced a removal.
+fn vanished(s: &str) -> bool {
+    let s = s.to_lowercase();
+    s.contains("not a hidraw device")
+        || s.contains("grdescsize")
+        || s.contains("no such device")
+        || s.contains("hid device unplugged")
+}
+
 /// Replug settle time: Windows HID re-enumeration is slower than Linux
 /// hidraw, so the "device is back and readable" pause is longer there.
 pub fn replug_settle() -> std::time::Duration {
     if cfg!(target_os = "windows") {
-        std::time::Duration::from_millis(1500)
+        std::time::Duration::from_millis(3000)
     } else {
         std::time::Duration::from_millis(800)
     }
@@ -62,6 +77,9 @@ pub fn replug_settle() -> std::time::Duration {
 /// Map open failures to the right error class.  The "permission" wording is
 /// Linux's; macOS (TCC) and Windows word denials differently.
 fn classify_open_err(e: hidapi::HidError) -> Error {
+    if vanished(&e.to_string()) {
+        return Error::NoDevice;
+    }
     let s = e.to_string().to_lowercase();
     let denied = s.contains("permission")
         || s.contains("access denied")

@@ -904,6 +904,7 @@ name = "ea9up-core"
 version = "0.2.1"
 dependencies = [
  "hidapi",
+ "log",
  "serde",
  "serde_json",
  "sha2",

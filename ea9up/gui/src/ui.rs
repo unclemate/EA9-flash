@@ -511,7 +511,9 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
         let _ = tx.send(Msg::Failed(e.to_string()));
     };
     for cmd in cmd_rx {
-        match cmd {
+        // a panicked worker sends no Msg and the UI hangs on its phase label
+        // forever -- convert panics into a visible failure
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match cmd {
             Command::Ping => match open() {
                 Err(Error::NoDevice) => {
                     let _ = tx.send(Msg::NoDevice);
@@ -558,16 +560,16 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                         // next auto-poll rescans -- never show it as an error
                         Err(e) if hid_disconnect(&e) => {
                             let _ = tx.send(Msg::NoDevice);
-                            continue;
+                            return;
                         }
                         Err(e) => {
                             report(&tx, &e);
-                            continue;
+                            return;
                         }
                     };
                     if version == (0, 0, 0) {
                         let _ = tx.send(Msg::NoDevice);
-                        continue;
+                        return;
                     }
                     // phase 1: connected -- tell the UI before the slow reads
                     let _ = tx.send(Msg::Connected { version, reading: true });
@@ -685,7 +687,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     Ok(patched) => {
                         if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), &tx, &open, false) {
                             report(&tx, &e);
-                            continue;
+                            return;
                         }
                         // the freshly flashed image is the installed one
                         // now, so the write pass matches; nothing to write
@@ -698,6 +700,10 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     }
                 }
             }
+        }));
+        if outcome.is_err() {
+            log::error!("worker panicked while handling a command");
+            let _ = tx.send(Msg::Failed("internal error (worker panicked) -- see ea9up.log".to_string()));
         }
     }
 }
@@ -775,16 +781,23 @@ fn do_flash(
             let _ = progress_tx.send(Msg::Progress(f));
         }
     });
-    p.start(version)?;
-    p.stream(&patched)?;
+    let res = || -> Result<()> {
+        p.start(version)?;
+        p.stream(&patched)?;
+        Ok(())
+    }();
+    // join the pump BEFORE any further Msg: a late Progress arriving after
+    // FlashDone/Failed would flip the UI's phase back to Working
     drop(p);
+    pump.join().ok();
+    res?;
+    log::info!("stream done, waiting for replug to verify");
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
         pipeline::verify_stream(p, &patched, &|f| {
             let _ = tx.send(Msg::Progress(f));
         })
     })?;
-    pump.join().ok();
     if send_verified {
         let _ = tx.send(Msg::VerifiedOk { version });
     }
@@ -845,9 +858,11 @@ fn do_write(
                 let _ = progress_tx.send(Msg::Progress(f));
             }
         });
-        pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir)?;
+        let res = pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir);
+        // join the pump BEFORE any further Msg (see do_flash)
         drop(p);
         pump.join().ok();
+        res?;
     }
     let _ = tx.send(Msg::ReplugWait);
     let version = verify_after_replug(open, &|p| {
@@ -868,10 +883,13 @@ fn verify_after_replug(
 ) -> Result<(u8, u8, u8)> {
     let mut p = wait_replug(open)?;
     let mut last = Error::Timeout;
-    for _ in 0..5 {
+    for i in 0..5 {
         match verify(&mut p).and_then(|_| p.check()) {
             Ok(v) => return Ok(v),
-            Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => last = e,
+            Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
+                log::warn!("verify attempt {} failed (transient): {e}", i + 1);
+                last = e;
+            }
             Err(e) => return Err(e),
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -889,11 +907,15 @@ fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> 
     for _ in 0..240 {
         match open() {
             Ok(p) if disconnected => {
+                log::info!("replug: device is back");
                 std::thread::sleep(transport_hid::replug_settle());
                 return Ok(p);
             }
             Ok(_) => std::thread::sleep(Duration::from_secs(1)),
             Err(Error::NoDevice) => {
+                if !disconnected {
+                    log::info!("replug: waiting for the device to come back");
+                }
                 disconnected = true;
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -908,9 +930,15 @@ fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> 
 
 /// hidapi disconnect/poll errors surface as Protocol -- a device that just
 /// (re)enumerated may drop USB once more while its app firmware boots; the
-/// next poll picks it back up, so these are transient.
+/// next poll picks it back up, so these are transient.  Wordings differ per
+/// OS/hidapi version ("disconnect" Linux, "device is not connected"/
+/// "removed" Windows, "unplugged" macOS), so match broadly and caseless.
 fn hid_disconnect(e: &Error) -> bool {
-    matches!(e, Error::Protocol(m) if m.contains("disconnect") || m.contains("poll error"))
+    let Error::Protocol(m) = e else { return false };
+    let s = m.to_lowercase();
+    ["disconnect", "not connected", "removed", "unplugged", "poll error", "no such device"]
+        .iter()
+        .any(|k| s.contains(k))
 }
 
 fn padded(app: &[u8]) -> Vec<u8> {

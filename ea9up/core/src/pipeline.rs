@@ -339,6 +339,7 @@ pub fn verify_stream<T: Transport>(
     on_progress(0.0);
     while off < want as u32 {
         let n = (want as u32 - off).min(CHUNK);
+        log::info!("verify_stream: dumping chunk at {:#x} ({} bytes)", APP_BASE + off, n);
         got.extend_from_slice(&proto.dump(APP_BASE + off, n as usize)?);
         off += n;
         on_progress(off as f32 / want as f32);
