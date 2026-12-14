@@ -352,26 +352,29 @@ pub fn journal_get(entries: &[(u16, u16)], focal: u16) -> Option<u16> {
 }
 
 /// The in-flight exit-pupil sweep state, packed by the firmware
-/// (lens_cal.c persist): v1 = focal | idx<<9 | retries<<13 | idle<<15 |
-/// best<<20, v2 = best score (0xFFFF = no scored window yet).
+/// (lens_cal.c persist): v1 = focal | idx<<9 | qualified<<13 |
+/// fresh<<14 | idle<<15 (5 bits) | best<<20 (12 bits); v2 = score (15
+/// bits, 0x7FFF = none scored).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalSweep {
     pub focal: u16,
     pub idx: u8,
-    pub retries: u8,
+    pub fresh: bool,
     pub idle: u8,
     pub best: u16,
     pub best_score: u16,
+    pub qualified: bool,
 }
 
 pub fn decode_cal_sweep(v1: u32, v2: u32) -> CalSweep {
     CalSweep {
         focal: (v1 & 0x1FF) as u16,
         idx: ((v1 >> 9) & 0xF) as u8,
-        retries: ((v1 >> 13) & 3) as u8,
+        qualified: (v1 >> 13) & 1 == 1,
+        fresh: (v1 >> 14) & 1 == 1,
         idle: ((v1 >> 15) & 0x1F) as u8,
-        best: ((v1 >> 20) & 0x7FF) as u16,
-        best_score: v2 as u16,
+        best: ((v1 >> 20) & 0xFFF) as u16,
+        best_score: (v2 & 0x7FFF) as u16,
     }
 }
 

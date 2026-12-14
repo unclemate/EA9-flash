@@ -272,20 +272,28 @@ fn cmd_read_params() -> Result<()> {
             match v {
                 CfgValue::Pair(v1, v2) => {
                     let s = ea9up_core::cfg::decode_cal_sweep(v1, v2);
-                    let stage = if s.idx < 7 { "stage1" } else { "stage2" };
-                    println!(
-                        "exit-pupil sweep in flight: focal {} mm, round {}/9 ({}) \
-                         candidate retries {}, idle boots {}, best {} (score {}{}) \
-                         (slot {slot})",
-                        s.focal,
-                        s.idx + 1,
-                        stage,
-                        s.retries,
-                        s.idle,
-                        s.best,
-                        s.best_score,
-                        if s.best_score == 0xFFFF { ", none scored" } else { "" },
-                    );
+                    if !s.fresh {
+                        println!(
+                            "stale sweep row (focal {} mm, round {}, best {}) \
+                             -- the device will retire it at next boot",
+                            s.focal, s.idx + 1, s.best
+                        );
+                    } else {
+                        let stage = if s.idx < 7 { "stage1" } else { "stage2" };
+                        println!(
+                            "exit-pupil sweep in flight: focal {} mm, round {}/9 ({}) \
+                             idle boots {}, best {} (score {}{}){} \
+                             (slot {slot})",
+                            s.focal,
+                            s.idx + 1,
+                            stage,
+                            s.idle,
+                            s.best,
+                            s.best_score,
+                            if s.best_score == 0x7FFF { ", none scored" } else { "" },
+                            if s.qualified { ", journal qualified" } else { ", NOT journal-qualified" },
+                        );
+                    }
                 }
                 other => println!("calibration sweep state {other:?} (slot {slot})"),
             }

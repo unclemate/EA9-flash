@@ -17,17 +17,18 @@ mod tests {
     // (lens_cal.c persist), or the reported round/candidate lies.
     #[test]
     fn cal_sweep_decode_matches_firmware_packing() {
-        let v1 = 35u32 | 3 << 9 | 1 << 13 | 2 << 15 | 650 << 20;
+        let v1 = 35u32 | 3 << 9 | 1 << 13 | 1 << 14 | 2 << 15 | 650 << 20;
         let s = super::cfg::decode_cal_sweep(v1, 12_345);
         assert_eq!(
             s,
             super::cfg::CalSweep {
                 focal: 35,
                 idx: 3,
-                retries: 1,
+                fresh: true,
                 idle: 2,
                 best: 650,
-                best_score: 12_345
+                best_score: 12_345,
+                qualified: true
             }
         );
     }

@@ -59,7 +59,7 @@ pub enum TableHint {
 }
 
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)>, slot_focals: Option<Vec<(u16, u16)>> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, sweep: Option<ea9up_core::cfg::CalSweep>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)>, slot_focals: Option<Vec<(u16, u16)>> },
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -183,6 +183,7 @@ pub struct App {
     /// last flash verified -- keeps the bar pinned at 100% until the next one
     flash_ok: bool,
     scale_help: bool,
+    xpd_help: bool,
     /// show only rows that carry any data (name/xpd/scale)
     only_with_data: bool,
     /// true once the help window has rendered at least one frame -- the
@@ -200,6 +201,9 @@ pub struct App {
     hw_sel: u32,
     hw_edited: bool,
     device_journal: Option<Vec<(u16, u16)>>,
+    /// the in-flight exit-pupil sweep row (CAL2), decoded -- None when no
+    /// sweep is armed
+    device_sweep: Option<ea9up_core::cfg::CalSweep>,
     /// the device's NAM2/DFS2 rows still carry the pre-migration focal
     /// keys: writing names/scales now would overwrite them with the
     /// table's (blank) view before the firmware can migrate them
@@ -265,6 +269,7 @@ impl App {
             progress: 0.0,
             flash_ok: false,
             scale_help: false,
+            xpd_help: false,
             only_with_data: false,
             scale_help_settled: false,
             last_error: None,
@@ -277,6 +282,7 @@ impl App {
             hw_sel: 2,
             hw_edited: false,
             device_journal: None,
+            device_sweep: None,
             cfg_keys_legacy: false,
             fresh_connect: false,
             write_pass: false,
@@ -320,7 +326,7 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, hw, journal, names, scales, slot_focals } => {
+                Msg::Params { version, lens, hw, journal, sweep, names, scales, slot_focals } => {
                     self.reading_cfg = false;
                     self.cfg_ok_at = Some(std::time::Instant::now());
                     self.version = Some(version);
@@ -387,31 +393,24 @@ impl App {
                     // so names/scales seed off the same avs the journal does
                     for (i, row) in self.rows.iter_mut().enumerate() {
                         let key = avs[i];
-                        if fresh {
-                            if let Some(v) = dev_xpd(avs[i]) {
-                                row.xpd = v.to_string();
-                            }
-                            if let Some(n) = dev_name(key) {
-                                row.name = n;
-                            }
-                            if let Some(v) = dev_scale(key) {
-                                row.scale = v.to_string();
-                            }
-                        } else {
-                            if row.xpd.trim().is_empty() {
-                                row.xpd =
-                                    dev_xpd(avs[i]).map(|v| v.to_string()).unwrap_or_default();
-                            }
-                            if row.name.trim().is_empty() {
-                                row.name = dev_name(key).unwrap_or_default();
-                            }
-                            if row.scale.trim().is_empty() {
-                                row.scale =
-                                    dev_scale(key).map(|v| v.to_string()).unwrap_or_default();
-                            }
+                        // the xpd column mirrors the device's journal on
+                        // EVERY rescan (user's choice): the journal is the
+                        // learning's truth, so a stale cell is worse than a
+                        // clobbered one.  names/scales keep blank-only
+                        // seeding -- they are hand-maintained.
+                        row.xpd = dev_xpd(avs[i])
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        if row.name.trim().is_empty() {
+                            row.name = dev_name(key).unwrap_or_default();
+                        }
+                        if row.scale.trim().is_empty() {
+                            row.scale =
+                                dev_scale(key).map(|v| v.to_string()).unwrap_or_default();
                         }
                     }
                     self.device_journal = journal;
+                    self.device_sweep = sweep;
                     self.device_hw = hw;
                     // pre-migration rows read as focal keys (<4096): the
                     // device still runs firmware without the key migration
@@ -632,20 +631,30 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                             names.len(), names,
                             scales.len(), scales,
                         );
+                        let region = ea9up_core::cfg::decode_region(&cfg);
                         let _ = tx.send(Msg::Params {
                             version,
-                            lens: ea9up_core::cfg::decode_region(&cfg)
-                                .into_iter()
+                            lens: region
+                                .iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_LENS)
                                 .and_then(|(_, v, _)| match v {
-                                    CfgValue::U32(i) => Some(i as u8),
+                                    CfgValue::U32(i) => Some(*i as u8),
                                     _ => None,
                                 }),
-                            journal: ea9up_core::cfg::decode_region(&cfg)
-                                .into_iter()
+                            journal: region
+                                .iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_CALRES)
                                 .and_then(|(_, v, _)| match v {
-                                    CfgValue::Journal(j) => Some(j),
+                                    CfgValue::Journal(j) => Some(j.clone()),
+                                    _ => None,
+                                }),
+                            sweep: region
+                                .iter()
+                                .find(|(t, _, _)| *t == ea9up_core::cfg::T_CAL)
+                                .and_then(|(_, v, _)| match v {
+                                    CfgValue::Pair(v1, v2) => {
+                                        Some(ea9up_core::cfg::decode_cal_sweep(*v1, *v2))
+                                    }
                                     _ => None,
                                 }),
                             names,
@@ -1114,10 +1123,17 @@ impl App {
                         log::info!("image picked: {}", p.display());
                         self.image_path = Some(p.clone());
                         self.sidecar_path = Some(p.with_file_name("ea9up.json"));
-                        self.manifest_path =
-                            PathBuf::from(p.with_file_name("manifest.json")).exists().then(|| {
-                                p.with_file_name("manifest.json")
-                            });
+                        // derive manifest from image name: ea9-<ver>-release.bin -> ea9-<ver>-manifest.json
+                        let manifest = p.file_name().and_then(|n| n.to_str()).and_then(|n| {
+                            n.strip_suffix("-release.bin")
+                                .map(|v| p.with_file_name(format!("{v}-manifest.json")))
+                        })
+                        .filter(|m| m.exists())
+                        .or_else(|| {
+                            let m = p.with_file_name("manifest.json");
+                            m.exists().then_some(m)
+                        });
+                        self.manifest_path = manifest;
                         self.load_sidecar();
                     }
                 }
@@ -1152,8 +1168,11 @@ impl App {
                     // post-replug verify both feed it via dump() callbacks
                     if !matches!(self.phase, Phase::Flashed) {
                         // percentage text sits on the ACCENT fill: force light text
+                        // and darken the track so white stays readable at low progress
                         ui.scope(|ui| {
-                            ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
+                            let v = &mut ui.style_mut().visuals;
+                            v.override_text_color = Some(egui::Color32::WHITE);
+                            v.extreme_bg_color = DARK_CARD;
                             ui.add(
                                 egui::ProgressBar::new(self.progress.clamp(0.0, 1.0))
                                     .fill(ACCENT)
@@ -1181,7 +1200,9 @@ impl App {
                 }
                 _ if self.flash_ok => {
                     ui.scope(|ui| {
-                        ui.style_mut().visuals.override_text_color = Some(egui::Color32::WHITE);
+                        let v = &mut ui.style_mut().visuals;
+                        v.override_text_color = Some(egui::Color32::WHITE);
+                        v.extreme_bg_color = DARK_CARD;
                         ui.add(
                             egui::ProgressBar::new(1.0).fill(ACCENT).show_percentage(),
                         );
@@ -1207,23 +1228,20 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.label(t!("confirm_flash_msg"));
-                    ui.add_space(8.0);
                 });
-                ui.with_layout(
-                    egui::Layout::left_to_right(egui::Align::Center)
-                        .with_main_align(egui::Align::Center),
-                    |ui| {
-                        if ui.button(t!("confirm_ok")).clicked() {
-                            self.confirm_flash = false;
-                            self.start_flash(ctx);
-                        }
-                        if ui.button(t!("cancel")).clicked() {
-                            self.confirm_flash = false;
-                        }
-                    },
-                );
+                ui.add_space(8.0);
+                ui.vertical_centered_justified(|ui| {
+                    let ok = egui::Button::new(t!("confirm_ok")).fill(ACCENT);
+                    if ui.add(ok).clicked() {
+                        self.confirm_flash = false;
+                        self.start_flash(ctx);
+                    }
+                    if ui.button(t!("cancel")).clicked() {
+                        self.confirm_flash = false;
+                    }
+                });
             });
         if !open {
             self.confirm_flash = false;
@@ -1248,6 +1266,42 @@ impl App {
                         ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
                     if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
                         self.scale_help = false;
+                        self.scale_help_settled = false;
+                    }
+                }
+            }
+        }
+        if self.xpd_help {
+            let win = egui::Window::new(t!("col_xpd"))
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size(egui::vec2(320.0, 60.0))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(ctx.screen_rect().center())
+                .show(ctx, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        ui.label(t!("xpd_help"));
+                    });
+                    ui.add_space(8.0);
+                    ui.vertical_centered_justified(|ui| {
+                        if ui
+                            .add(egui::Button::new(t!("xpd_help_ok")).fill(ACCENT))
+                            .clicked()
+                        {
+                            self.xpd_help = false;
+                        }
+                    });
+                });
+            // click anywhere outside the popup closes it -- but never on
+            // the frame it opened (that click is the "?" press itself)
+            if let Some(r) = win {
+                if !self.scale_help_settled {
+                    self.scale_help_settled = true;
+                } else {
+                    let (pos, clicked) =
+                        ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
+                    if clicked && !pos.map_or(false, |p| r.response.rect.contains(p)) {
+                        self.xpd_help = false;
                         self.scale_help_settled = false;
                     }
                 }
@@ -1293,6 +1347,32 @@ impl App {
                 });
             });
             ui.add_space(4.0);
+            ui.add_space(4.0);
+            // the exit-pupil sweep state, read straight from the CAL2 row:
+            // this is what the f/32 gesture is doing right now
+            if let Some(s) = &self.device_sweep {
+                let line = if s.fresh {
+                    let qual = if s.qualified {
+                        t!("sweep_qualified")
+                    } else {
+                        t!("sweep_unqualified")
+                    };
+                    t!(
+                        "sweep_status",
+                        focal = s.focal,
+                        round = s.idx + 1,
+                        stage = if s.idx < 7 { "1" } else { "2" },
+                        idle = s.idle,
+                        best = s.best,
+                        score = s.best_score,
+                        qual = qual
+                    )
+                } else {
+                    t!("sweep_stale", focal = s.focal, round = s.idx + 1, best = s.best)
+                };
+                ui.label(egui::RichText::new(line).small());
+            }
+            ui.add_space(4.0);
             // FIXED height: every pixel budget guessed from the viewport
             // drifted and pushed the flash/actions cards below the fold.
             // A fixed table keeps the whole layout inside one screen at
@@ -1314,7 +1394,20 @@ impl App {
                     h.col(|ui| { ui.strong(t!("col_stop")); });
                     h.col(|ui| { ui.strong(t!("col_focal")); });
                     h.col(|ui| { ui.strong(t!("col_name")); });
-                    h.col(|ui| { ui.strong(t!("col_xpd")); });
+                    h.col(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(t!("col_xpd"));
+                            if ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new("?").small().color(ACCENT))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                self.xpd_help = true;
+                            }
+                        });
+                    });
                 })
                 .body(|mut body| {
                     let filter = self.only_with_data;
