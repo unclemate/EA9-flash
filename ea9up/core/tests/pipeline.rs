@@ -90,6 +90,17 @@ fn set_hw_rejects_other_versions() {
     ));
 }
 
+// The firmware keys its macro latch off HW bits 8/9 (lens_cfg.c); a host
+// write must carry the bare version word so both latches clear.
+#[test]
+fn set_hw_writes_a_bare_version_word() {
+    let state = read_state(&valid_app(), &blank_cfg());
+    let out = apply_changes(&state, &[CfgChange::SetHw(1)]).unwrap();
+    let off = cfg::SLOT_HW * cfg::ROW_BYTES;
+    let word = u32::from_le_bytes(out[off + 4..off + 8].try_into().unwrap());
+    assert_eq!(word, 1, "HW word must be the bare version, bits 8/9 clear");
+}
+
 #[test]
 fn two_exit_pupil_edits_both_survive() {
     let state = read_state(&valid_app(), &blank_cfg());
