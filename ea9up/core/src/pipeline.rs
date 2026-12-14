@@ -59,6 +59,9 @@ pub enum CfgChange {
     /// keyed by the slot's dial select_av (>4095): a slot keeps its
     /// calibration when the host patches its focal
     SetExitPupil { av: u16, value: u16 },
+    /// drop the journal entry for av: the firmware then falls back to its
+    /// compiled-in default for that slot
+    RemoveExitPupil { av: u16 },
     SetNames(Vec<(u16, String)>),
     SetScales(Vec<(u16, u16)>),
 }
@@ -119,25 +122,10 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                 }
             }
             CfgChange::SetExitPupil { av, value } => {
-                // multiple edits chain over `out` (which already carries
-                // earlier edits' CALR rows) -- reading the original here
-                // would let the last edit's put_row drop every earlier one
-                let mut entries = match cfg::decode_journal_row(&row(&out, cfg::SLOT_CALR))
-                {
-                    CfgValue::Journal(j) => j,
-                    _ => Vec::new(),
-                };
-                // sanitize: entries a desynced write left behind (keys that
-                // are neither a plausible focal nor a dial av, or values
-                // outside 200..4095) are unreadable by the firmware and would
-                // fail encode_calr, blocking every legitimate rewrite
-                let plausible = |k: u16| (10..=1000).contains(&k) || (4096..=7000).contains(&k);
-                entries.retain(|&(k, v)| plausible(k) && (200..=4095).contains(&v));
-                // latest entry for an av wins -- drop earlier ones so the
-                // rewritten row stays small
-                entries.retain(|&(f, _)| f != av);
-                entries.push((av, value));
-                put_row(&mut out, cfg::SLOT_CALR, &cfg::encode_calr(&entries)?);
+                journal_edit(&mut out, av, Some(value))?;
+            }
+            CfgChange::RemoveExitPupil { av } => {
+                journal_edit(&mut out, av, None)?;
             }
             CfgChange::SetNames(ref names) => {
                 // blank every name row first so a removed name really goes,
@@ -158,6 +146,43 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
         }
     }
     Ok(out)
+}
+
+/// Rewrite the CALR journal row with `value` set for av (None removes the
+/// entry).  Edits chain over `out` (which already carries earlier edits'
+/// rows) -- reading the original state here would let the last edit drop
+/// every earlier one.
+fn journal_edit(out: &mut [u8; 4096], av: u16, value: Option<u16>) -> Result<()> {
+    let mut entries = match cfg::decode_journal_row(&row(out, cfg::SLOT_CALR)) {
+        CfgValue::Journal(j) => j,
+        _ => Vec::new(),
+    };
+    // carry the firmware's reset tombstone back as the leading (0, 0)
+    // (encode_calr accepts it there only) -- dropping it would resurrect
+    // whatever the reset buried
+    let tomb = if entries.first() == Some(&(0, 0)) {
+        entries.remove(0);
+        true
+    } else {
+        false
+    };
+    // sanitize: entries a desynced write left behind (keys that are neither
+    // a plausible focal nor a dial av, or values outside 200..4095) are
+    // unreadable by the firmware and would fail encode_calr, blocking every
+    // legitimate rewrite
+    let plausible = |k: u16| (10..=1000).contains(&k) || (4096..=7000).contains(&k);
+    entries.retain(|&(k, v)| plausible(k) && (200..=4095).contains(&v));
+    // latest entry for an av wins -- drop earlier ones so the rewritten row
+    // stays small; a remove drops every one
+    entries.retain(|&(f, _)| f != av);
+    if let Some(v) = value {
+        entries.push((av, v));
+    }
+    if tomb {
+        entries.insert(0, (0, 0));
+    }
+    put_row(out, cfg::SLOT_CALR, &cfg::encode_calr(&entries)?);
+    Ok(())
 }
 
 /// Windows rename cannot replace an existing file -- remove first.
@@ -218,6 +243,7 @@ pub fn verify_write<T: Transport>(
     proto: &mut BootProto<T>,
     expected_app: &[u8],
     expected_cfg_records: &[(u32, CfgValue)],
+    absent_journal_keys: &[u16],
     _debug_image: bool,
     on_progress: &dyn Fn(f32),
 ) -> Result<()> {
@@ -273,6 +299,21 @@ pub fn verify_write<T: Transport>(
             .iter()
             .any(|&(gt, ref gv, _)| gt == *t && gv == v);
         if !ok {
+            return Err(Error::Verify { addr: CFG_BASE, offset: 0 });
+        }
+    }
+    // negative check: a removed journal key must really be gone.  A blank
+    // CALR decodes to no record at all, so the positive loop above cannot
+    // see a leftover row.
+    for &k in absent_journal_keys {
+        let still_there = got.iter().any(|&(gt, ref gv, _)| {
+            gt == cfg::T_CALRES
+                && match gv {
+                    CfgValue::Journal(j) => j.iter().any(|&(f, _)| f == k),
+                    _ => false,
+                }
+        });
+        if still_there {
             return Err(Error::Verify { addr: CFG_BASE, offset: 0 });
         }
     }

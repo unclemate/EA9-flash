@@ -428,7 +428,7 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     // Pass 2: after replug, verify against the decoded records.
     let mut p2 = wait_for_device(120)?;
     progress_printer(&mut p2);
-    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, true, &|_| {})?;
+    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, &[], true, &|_| {})?;
     println!("verified -- parameters written and flash checked");
     Ok(())
 }
@@ -594,7 +594,7 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         .into_iter()
         .map(|(t, v, _)| (t, v))
         .collect();
-    pipeline::verify_write(&mut p, &padded_app(&app), &expected, true, &|_| {})?;
+    pipeline::verify_write(&mut p, &padded_app(&app), &expected, &[], true, &|_| {})?;
     println!("flash matches the image and the cfg decodes cleanly");
     Ok(())
 }

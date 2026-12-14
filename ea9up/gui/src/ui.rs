@@ -801,7 +801,9 @@ fn do_write(
     let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
     std::fs::create_dir_all(&bundle_dir)?;
     let expected: Vec<(u32, CfgValue)>;
-    {
+    // removed journal keys are verified by absence: a blank CALR row
+    // decodes to no record, so the positive record list cannot see it
+    let absent: Vec<u16>;    {
         let mut p = open()?;
         // Safe read: the big app-region dump of read_device wedges the
         // device into fabricated-reply mode; version from CHECK, cfg from a
@@ -817,6 +819,15 @@ fn do_write(
         expected = ea9up_core::cfg::decode_region(&new_cfg)
             .into_iter()
             .map(|(t, v, _)| (t, v))
+            .collect();
+        // removed journal keys are verified by absence: a blank CALR row
+        // decodes to no record, so the positive record list cannot see it
+        absent = changes
+            .iter()
+            .filter_map(|c| match c {
+                CfgChange::RemoveExitPupil { av } => Some(*av),
+                _ => None,
+            })
             .collect();
         // CRITICAL: START+stream must run on a freshly opened handle --
         // any READ on the handle before START desyncs the stream and
@@ -840,7 +851,7 @@ fn do_write(
     }
     let _ = tx.send(Msg::ReplugWait);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_write(p, &padded(app), &expected, true, &|f| {
+        pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
             let _ = tx.send(Msg::Progress(f));
         })
     })?;
@@ -1693,23 +1704,38 @@ impl App {
         if self.hw_sel != self.device_hw.unwrap_or(2) {
             changes.push(CfgChange::SetHw(self.hw_sel));
         }
+        // per-row journal key: the slot's dial select_av (same derivation
+        // as the rescan that seeds the xpd column)
+        let avs: Vec<u16> = (0..self.rows.len())
+            .map(|i| {
+                self.slot_table
+                    .as_ref()
+                    .and_then(|sf| sf.get(i))
+                    .map(|&(av, _)| av)
+                    .unwrap_or_else(|| lens_table::select_av(FOCALS[i]))
+            })
+            .collect();
         for (i, row) in self.rows.iter().enumerate() {
+            let av = avs[i];
             let xpd = row.xpd.trim();
             if !xpd.is_empty() {
                 match xpd.parse::<u16>() {
                     Ok(v) if (200..=4095).contains(&v) => {
-                        let av = self
-                            .slot_table
-                            .as_ref()
-                            .and_then(|sf| sf.get(i))
-                            .map(|&(av, _)| av)
-                            .unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
                         changes.push(CfgChange::SetExitPupil { av, value: v });
                     }
                     _ => {
                         return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
                     }
                 }
+            } else if self
+                .device_journal
+                .as_ref()
+                .and_then(|j| ea9up_core::cfg::journal_get(j, av))
+                .is_some()
+            {
+                // a cell emptied from a value the device carries: an empty
+                // cell alone means "don't touch", this means "delete"
+                changes.push(CfgChange::RemoveExitPupil { av });
             }
         }
         Ok(changes)

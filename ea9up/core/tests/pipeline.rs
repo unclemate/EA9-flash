@@ -181,7 +181,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &post_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}).unwrap();
 
     // now flip one journal byte in the device's cfg: expect Verify
     let mut bad_cfg = post_cfg;
@@ -190,7 +190,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &bad_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    match verify_write(&mut p, &full_app, &expected_records, true, &|_| {}) {
+    match verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}) {
         Err(Error::Verify { .. }) => {}
         other => panic!("expected Verify, got {:?}", other.map(|_| ())),
     }
@@ -210,7 +210,7 @@ fn verify_write_masks_the_log_window_for_debug_images() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &blank_cfg(), &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, true, &|_| {}).unwrap();
+    verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}).unwrap();
 }
 
 #[test]
@@ -224,4 +224,93 @@ fn write_params_refuses_an_app_that_differs_from_the_installed_one() {
         write_params(&mut p, &state, &other, &blank_cfg(), &tmp_dir("x")),
         Err(Error::Refused(_))
     ));
+}
+
+fn journal_state(cfg_region: &[u8; 4096]) -> ea9up_core::pipeline::DeviceState {
+    read_state(&valid_app(), cfg_region)
+}
+
+fn calr_row(out: &[u8; 4096]) -> cfg::CfgValue {
+    let mut r = [0xFF; 256];
+    r.copy_from_slice(&out[cfg::SLOT_CALR * 256..(cfg::SLOT_CALR + 1) * 256]);
+    cfg::decode_journal_row(&r)
+}
+
+fn journal_entries(region: &[u8; 4096]) -> Vec<(u16, u16)> {
+    match calr_row(region) {
+        cfg::CfgValue::Journal(j) => j,
+        other => panic!("unexpected journal row {other:?}"),
+    }
+}
+
+#[test]
+fn remove_drops_the_last_journal_entry_to_a_blank_row() {
+    let mut region = blank_cfg();
+    let row = cfg::encode_calr(&[(5034, 650)]).unwrap();
+    region[cfg::SLOT_CALR * 256..cfg::SLOT_CALR * 256 + 256].copy_from_slice(&row);
+    let out = apply_changes(
+        &journal_state(&region),
+        &[CfgChange::RemoveExitPupil { av: 5034 }],
+    )
+    .unwrap();
+    assert_eq!(journal_entries(&out), Vec::new());
+    // the row is fully blank: the firmware reads "no calibration"
+    assert!(
+        out[cfg::SLOT_CALR * 256..(cfg::SLOT_CALR + 1) * 256]
+            .iter()
+            .all(|&b| b == 0xFF)
+    );
+}
+
+#[test]
+fn remove_keeps_other_entries_and_the_reset_tombstone() {
+    let mut region = blank_cfg();
+    let row = cfg::encode_calr(&[(0, 0), (5034, 650), (5546, 700)]).unwrap();
+    region[cfg::SLOT_CALR * 256..cfg::SLOT_CALR * 256 + 256].copy_from_slice(&row);
+    let out = apply_changes(
+        &journal_state(&region),
+        &[CfgChange::RemoveExitPupil { av: 5034 }],
+    )
+    .unwrap();
+    assert_eq!(journal_entries(&out), vec![(0, 0), (5546, 700)]);
+}
+
+#[test]
+fn set_after_remove_preserves_the_tombstone() {
+    let mut region = blank_cfg();
+    let row = cfg::encode_calr(&[(0, 0)]).unwrap();
+    region[cfg::SLOT_CALR * 256..cfg::SLOT_CALR * 256 + 256].copy_from_slice(&row);
+    let out = apply_changes(
+        &journal_state(&region),
+        &[
+            CfgChange::SetExitPupil { av: 5034, value: 650 },
+            CfgChange::RemoveExitPupil { av: 5034 },
+            CfgChange::SetExitPupil { av: 5034, value: 720 },
+        ],
+    )
+    .unwrap();
+    assert_eq!(journal_entries(&out), vec![(0, 0), (5034, 720)]);
+}
+
+#[test]
+fn verify_write_fails_when_a_removed_key_lingers_on_device() {
+    let app = valid_app();
+    let mut full_app = app.clone();
+    full_app.resize(APP_BYTES, 0);
+    // device still carries the key the write was supposed to remove
+    let mut post_cfg = blank_cfg();
+    let row = cfg::encode_calr(&[(5034, 650)]).unwrap();
+    post_cfg[cfg::SLOT_CALR * 256..cfg::SLOT_CALR * 256 + 256].copy_from_slice(&row);
+    let mut mock = MockTransport::new();
+    scripted_flash(&app, &post_cfg, &mut mock);
+    let mut p = BootProto::new(mock);
+    match verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {}) {
+        Err(Error::Verify { .. }) => {}
+        other => panic!("expected Verify, got {:?}", other.map(|_| ())),
+    }
+    // and passes once the row is blank
+    let mut mock = MockTransport::new();
+    scripted_flash(&app, &blank_cfg(), &mut mock);
+    let mut p = BootProto::new(mock);
+    verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {}).unwrap();
 }
