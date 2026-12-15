@@ -1487,7 +1487,7 @@ impl App {
                                         ui.spacing_mut().item_spacing.x = 0.0;
                                         let name_resp = ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
-                                                .desired_width(360.0_f32)
+                                                .desired_width(180.0_f32)
                                                 .hint_text(t!("xpd_pick")),
                                         );
                                         let popup_id = ui.make_persistent_id(format!(
@@ -1520,7 +1520,7 @@ impl App {
                                                 );
                                             let area_resp = area.show(ui.ctx(), |ui| {
                                                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                                    ui.set_min_width(360.0);
+                                                    ui.set_min_width(180.0);
                                                     egui::ScrollArea::vertical()
                                                         .max_height(200.0)
                                                         .show(ui, |ui| {
