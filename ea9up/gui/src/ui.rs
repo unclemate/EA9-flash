@@ -1494,10 +1494,15 @@ impl App {
                                             "lens-pick-{}",
                                             row.stop
                                         ));
-                                        let arrow = ui
-                                            .add(egui::Button::new(t!("combo_arrow")).small().min_size(
-                                                egui::vec2(20.0, name_resp.rect.height()),
-                                            ));
+                                        // half-size glyph, no frame/border
+                                        let arrow = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new(t!("combo_arrow"))
+                                                    .size(8.0),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(20.0, name_resp.rect.height())),
+                                        );
                                         if arrow.clicked() {
                                             ui.memory_mut(|m| m.toggle_popup(popup_id));
                                         }
