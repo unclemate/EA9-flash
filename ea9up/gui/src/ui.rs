@@ -1505,9 +1505,10 @@ impl App {
                                             egui::popup_below_widget(
                                                 ui,
                                                 popup_id,
-                                                &arrow,
+                                                &name_resp,
                                                 egui::popup::PopupCloseBehavior::CloseOnClickOutside,
                                                 |ui| {
+                                                    ui.set_min_width(360.0);
                                                     egui::ScrollArea::vertical()
                                                         .max_height(200.0)
                                                         .show(ui, |ui| {
