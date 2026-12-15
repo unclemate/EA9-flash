@@ -1000,6 +1000,11 @@ impl eframe::App for App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
+                ui.label(
+                    egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(17.0_f32)
+                        .weak(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut just_opened = false;
                     if ui.button(t!("about")).clicked() {
@@ -1046,6 +1051,11 @@ impl eframe::App for App {
                     };
                     ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
+                    ui.label(
+                        egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(16.0_f32)
+                            .weak(),
+                    );
                     ui.label(concat!("v", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0_f32);
                     ui.label("玛特大叔");
