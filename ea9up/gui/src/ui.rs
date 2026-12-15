@@ -7,6 +7,7 @@ use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
 use ea9up_core::consts::{VID, PID};
 use ea9up_core::error::{Error, Result};
+use ea9up_core::lens_db;
 use ea9up_core::lens_table::{self, FOCALS};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
@@ -328,6 +329,9 @@ impl App {
             match m {
                 Msg::Params { version, lens, hw, journal, sweep, names, scales, slot_focals } => {
                     self.reading_cfg = false;
+                    // cfg read succeeded -- drop a leftover flash bar/status
+                    self.flash_ok = false;
+                    self.progress = 0.0;
                     self.cfg_ok_at = Some(std::time::Instant::now());
                     self.version = Some(version);
                     self.device_lens = lens;
@@ -996,6 +1000,11 @@ impl eframe::App for App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t!("app_title")).size(17.0_f32).strong());
+                ui.label(
+                    egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(17.0_f32)
+                        .weak(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut just_opened = false;
                     if ui.button(t!("about")).clicked() {
@@ -1042,6 +1051,11 @@ impl eframe::App for App {
                     };
                     ui.add(egui::Image::new(&tex).max_size(egui::vec2(64.0_f32, 64.0_f32)));
                     ui.label(egui::RichText::new(t!("app_title")).size(16.0_f32).strong());
+                    ui.label(
+                        egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(16.0_f32)
+                            .weak(),
+                    );
                     ui.label(concat!("v", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0_f32);
                     ui.label("玛特大叔");
@@ -1472,11 +1486,106 @@ impl App {
                                 );
                             });
                             r.col(|ui| {
-                                ui.add_enabled(
-                                    !locked,
-                                    egui::TextEdit::singleline(&mut row.name)
-                                        .desired_width(420.0_f32),
-                                );
+                                // editable combo, built by hand: egui's own
+                                // ComboBox cannot host a TextEdit (clicking it
+                                // closes the popup, issue #2575), so this is a
+                                // text field whose arrow toggles a plain popup
+                                // anchored below it; the popup closes on clicks
+                                // outside (CloseOnClickOutside)
+                                ui.add_enabled_ui(!locked, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let name_resp = ui.add(
+                                            egui::TextEdit::singleline(&mut row.name)
+                                                .desired_width(180.0_f32)
+                                        );
+                                        let popup_id = ui.make_persistent_id(format!(
+                                            "lens-pick-{}",
+                                            row.stop
+                                        ));
+                                        // half-size glyph, no frame/border
+                                        let arrow = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new(t!("combo_arrow"))
+                                                    .size(8.0),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(20.0, name_resp.rect.height())),
+                                        );
+                                        if arrow.clicked() {
+                                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                        }
+                                        if ui.memory(|m| m.is_popup_open(popup_id)) {
+                                            // hand-anchored popup: egui's
+                                            // popup_below_widget closes on the
+                                            // arrow click when anchored to the
+                                            // name field, so manage open/close
+                                            // manually (IgnoreClicks semantics)
+                                            let area = egui::Area::new(popup_id)
+                                                .order(egui::Order::Foreground)
+                                                .fixed_pos(
+                                                    name_resp.rect.left_bottom()
+                                                        + egui::vec2(0.0, 2.0),
+                                                );
+                                            let area_resp = area.show(ui.ctx(), |ui| {
+                                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                                    ui.set_min_width(180.0);
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(200.0)
+                                                        .show(ui, |ui| {
+                                                            let focal = row
+                                                                .user_focal
+                                                                .trim()
+                                                                .parse::<u16>()
+                                                                .ok();
+                                                            let q =
+                                                                row.name.trim().to_lowercase();
+                                                            for e in lens_db::LENSES.iter() {
+                                                                if focal != Some(e.focal_mm) {
+                                                                    continue;
+                                                                }
+                                                                if !q.is_empty()
+                                                                    && !e
+                                                                        .name
+                                                                        .to_lowercase()
+                                                                        .contains(&q)
+                                                                {
+                                                                    continue;
+                                                                }
+                                                                let label = format!(
+                                                                    "{} ({:.1}mm)",
+                                                                    e.name,
+                                                                    e.xpd as f64 / 10.0
+                                                                );
+                                                                if ui
+                                                                    .selectable_label(
+                                                                        false, label,
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    row.name =
+                                                                        e.name.to_string();
+                                                                    row.xpd =
+                                                                        e.xpd.to_string();
+                                                                    ui.memory_mut(|m| {
+                                                                        m.close_popup()
+                                                                    });
+                                                                }
+                                                            }
+                                                        });
+                                                })
+                                            });
+                                            let clicked_outside = ui
+                                                .input(|i| i.pointer.any_click())
+                                                && !name_resp.hovered()
+                                                && !arrow.hovered()
+                                                && !area_resp.response.hovered();
+                                            if clicked_outside {
+                                                ui.memory_mut(|m| m.close_popup());
+                                            }
+                                        }
+                                    });
+                                });
                             });
                             r.col(|ui| {
                                 ui.add_enabled(

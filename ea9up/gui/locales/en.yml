@@ -79,3 +79,4 @@ stop_invalid: "dial stop must be an f-number (e.g. 4.0 or 1.4; blank = factory s
 av_duplicate: "dial stop %{stop} duplicates another row -- one dial position binds one preset"
 focal_invalid: "focal must be an integer in 10..=1000"
 legacy_cfg_refuse: "the device still runs the old cfg key format -- only the firmware was flashed; unplug/replug, then edit and write the parameters again"
+combo_arrow: "▼"
