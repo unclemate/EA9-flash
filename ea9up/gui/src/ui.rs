@@ -1476,51 +1476,82 @@ impl App {
                                 );
                             });
                             r.col(|ui| {
-                                // editable combo: type any name, and the arrow
-                                // opens the DB list (filtered by the row's
-                                // focal + typed text); picking prefills the
-                                // exit-pupil cell too. egui can't host a
-                                // TextEdit inside a ComboBox popup (clicking it
-                                // closes the popup, issue #2575), hence the
-                                // separate inline TextEdit.
+                                // editable combo, built by hand: egui's own
+                                // ComboBox cannot host a TextEdit (clicking it
+                                // closes the popup, issue #2575), so this is a
+                                // text field whose arrow toggles a plain popup
+                                // anchored below it; the popup closes on clicks
+                                // outside (CloseOnClickOutside)
                                 ui.add_enabled_ui(!locked, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.add(
+                                        let name_resp = ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
                                                 .desired_width(360.0_f32)
                                                 .hint_text(t!("xpd_pick")),
                                         );
-                                        egui::ComboBox::from_id_salt(format!(
+                                        let popup_id = ui.make_persistent_id(format!(
                                             "lens-pick-{}",
                                             row.stop
-                                        ))
-                                        .selected_text("▾")
-                                        .width(26.0)
-                                        .show_ui(ui, |ui| {
-                                            let focal =
-                                                row.user_focal.trim().parse::<u16>().ok();
-                                            let q = row.name.trim().to_lowercase();
-                                            for e in lens_db::LENSES.iter() {
-                                                if focal != Some(e.focal_mm) {
-                                                    continue;
-                                                }
-                                                if !q.is_empty()
-                                                    && !e.name.to_lowercase().contains(&q)
-                                                {
-                                                    continue;
-                                                }
-                                                let label = format!(
-                                                    "{} ({:.1}mm)",
-                                                    e.name,
-                                                    e.xpd as f64 / 10.0
-                                                );
-                                                if ui.selectable_label(false, label).clicked() {
-                                                    row.name = e.name.to_string();
-                                                    row.xpd = e.xpd.to_string();
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
+                                        ));
+                                        let arrow = ui
+                                            .add(egui::Button::new("▾").small().min_size(
+                                                egui::vec2(20.0, name_resp.rect.height()),
+                                            ));
+                                        if arrow.clicked() {
+                                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                        }
+                                        if ui.memory(|m| m.is_popup_open(popup_id)) {
+                                            egui::popup_below_widget(
+                                                ui,
+                                                popup_id,
+                                                &arrow,
+                                                egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+                                                |ui| {
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(200.0)
+                                                        .show(ui, |ui| {
+                                                            let focal = row
+                                                                .user_focal
+                                                                .trim()
+                                                                .parse::<u16>()
+                                                                .ok();
+                                                            let q =
+                                                                row.name.trim().to_lowercase();
+                                                            for e in lens_db::LENSES.iter() {
+                                                                if focal != Some(e.focal_mm) {
+                                                                    continue;
+                                                                }
+                                                                if !q.is_empty() && !e
+                                                                    .name
+                                                                    .to_lowercase()
+                                                                    .contains(&q)
+                                                                {
+                                                                    continue;
+                                                                }
+                                                                let label = format!(
+                                                                    "{} ({:.1}mm)",
+                                                                    e.name,
+                                                                    e.xpd as f64 / 10.0
+                                                                );
+                                                                if ui.selectable_label(
+                                                                    false,
+                                                                    label,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    row.name =
+                                                                        e.name.to_string();
+                                                                    row.xpd =
+                                                                        e.xpd.to_string();
+                                                                    ui.memory_mut(|m| {
+                                                                        m.close_popup()
+                                                                    });
+                                                                }
+                                                            }
+                                                        });
+                                                },
+                                            );
+                                        }
                                     });
                                 });
                             });
