@@ -328,6 +328,9 @@ impl App {
             match m {
                 Msg::Params { version, lens, hw, journal, sweep, names, scales, slot_focals } => {
                     self.reading_cfg = false;
+                    // cfg read succeeded -- drop a leftover flash bar/status
+                    self.flash_ok = false;
+                    self.progress = 0.0;
                     self.cfg_ok_at = Some(std::time::Instant::now());
                     self.version = Some(version);
                     self.device_lens = lens;
