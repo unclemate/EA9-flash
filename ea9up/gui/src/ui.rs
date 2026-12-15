@@ -1484,6 +1484,7 @@ impl App {
                                 // outside (CloseOnClickOutside)
                                 ui.add_enabled_ui(!locked, |ui| {
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
                                         let name_resp = ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
                                                 .desired_width(360.0_f32)
@@ -1494,7 +1495,7 @@ impl App {
                                             row.stop
                                         ));
                                         let arrow = ui
-                                            .add(egui::Button::new("▾").small().min_size(
+                                            .add(egui::Button::new(t!("combo_arrow")).small().min_size(
                                                 egui::vec2(20.0, name_resp.rect.height()),
                                             ));
                                         if arrow.clicked() {
