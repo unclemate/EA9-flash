@@ -1485,11 +1485,17 @@ impl App {
                                 ui.add_enabled_ui(!locked, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
+                                        // hint shows gray; typed/picked text keeps
+                                        // the normal text color
+                                        let old_weak = ui.visuals().weak_text_color;
+                                        ui.visuals_mut().weak_text_color =
+                                            Some(egui::Color32::GRAY);
                                         let name_resp = ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
                                                 .desired_width(180.0_f32)
                                                 .hint_text(t!("xpd_pick")),
                                         );
+                                        ui.visuals_mut().weak_text_color = old_weak;
                                         let popup_id = ui.make_persistent_id(format!(
                                             "lens-pick-{}",
                                             row.stop
