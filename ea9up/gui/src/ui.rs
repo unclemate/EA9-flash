@@ -1502,12 +1502,19 @@ impl App {
                                             ui.memory_mut(|m| m.toggle_popup(popup_id));
                                         }
                                         if ui.memory(|m| m.is_popup_open(popup_id)) {
-                                            egui::popup_below_widget(
-                                                ui,
-                                                popup_id,
-                                                &name_resp,
-                                                egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-                                                |ui| {
+                                            // hand-anchored popup: egui's
+                                            // popup_below_widget closes on the
+                                            // arrow click when anchored to the
+                                            // name field, so manage open/close
+                                            // manually (IgnoreClicks semantics)
+                                            let area = egui::Area::new(popup_id)
+                                                .order(egui::Order::Foreground)
+                                                .fixed_pos(
+                                                    name_resp.rect.left_bottom()
+                                                        + egui::vec2(0.0, 2.0),
+                                                );
+                                            let area_resp = area.show(ui.ctx(), |ui| {
+                                                egui::Frame::popup(ui.style()).show(ui, |ui| {
                                                     ui.set_min_width(360.0);
                                                     egui::ScrollArea::vertical()
                                                         .max_height(200.0)
@@ -1523,10 +1530,11 @@ impl App {
                                                                 if focal != Some(e.focal_mm) {
                                                                     continue;
                                                                 }
-                                                                if !q.is_empty() && !e
-                                                                    .name
-                                                                    .to_lowercase()
-                                                                    .contains(&q)
+                                                                if !q.is_empty()
+                                                                    && !e
+                                                                        .name
+                                                                        .to_lowercase()
+                                                                        .contains(&q)
                                                                 {
                                                                     continue;
                                                                 }
@@ -1535,11 +1543,11 @@ impl App {
                                                                     e.name,
                                                                     e.xpd as f64 / 10.0
                                                                 );
-                                                                if ui.selectable_label(
-                                                                    false,
-                                                                    label,
-                                                                )
-                                                                .clicked()
+                                                                if ui
+                                                                    .selectable_label(
+                                                                        false, label,
+                                                                    )
+                                                                    .clicked()
                                                                 {
                                                                     row.name =
                                                                         e.name.to_string();
@@ -1551,8 +1559,16 @@ impl App {
                                                                 }
                                                             }
                                                         });
-                                                },
-                                            );
+                                                })
+                                            });
+                                            let clicked_outside = ui
+                                                .input(|i| i.pointer.any_click())
+                                                && !name_resp.hovered()
+                                                && !arrow.hovered()
+                                                && !area_resp.response.hovered();
+                                            if clicked_outside {
+                                                ui.memory_mut(|m| m.close_popup());
+                                            }
                                         }
                                     });
                                 });
