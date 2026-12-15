@@ -1476,45 +1476,50 @@ impl App {
                                 );
                             });
                             r.col(|ui| {
-                                ui.add_enabled(
-                                    !locked,
-                                    egui::TextEdit::singleline(&mut row.name)
-                                        .desired_width(300.0_f32),
-                                );
-                                // pick a known lens: prefills the name + exit
-                                // pupil cells (both stay editable afterwards)
-                                let candidates: Vec<&lens_db::LensEntry> = match row
-                                    .user_focal
-                                    .trim()
-                                    .parse::<u16>()
-                                    .ok()
-                                {
-                                    Some(f) => lens_db::LENSES
-                                        .iter()
-                                        .filter(|e| e.focal_mm == f)
-                                        .collect(),
-                                    None => Vec::new(),
-                                };
-                                ui.add_enabled_ui(!locked, |ui| {
-                                    egui::ComboBox::from_id_salt(format!(
-                                        "lens-pick-{}",
-                                        row.stop
-                                    ))
-                                    .selected_text(if candidates.is_empty() {
-                                        t!("xpd_pick_none")
-                                    } else {
-                                        t!("xpd_pick")
-                                    })
-                                    .width(160.0)
-                                    .show_ui(ui, |ui| {
-                                        for e in candidates {
-                                            let label =
-                                                format!("{} ({:.1}mm)", e.name, e.xpd as f64 / 10.0);
-                                            if ui.selectable_label(false, label).clicked() {
-                                                row.name = e.name.to_string();
-                                                row.xpd = e.xpd.to_string();
+                                ui.horizontal(|ui| {
+                                    ui.add_enabled(
+                                        !locked,
+                                        egui::TextEdit::singleline(&mut row.name)
+                                            .desired_width(240.0_f32),
+                                    );
+                                    // pick a known lens: prefills the name + exit
+                                    // pupil cells (both stay editable afterwards)
+                                    let candidates: Vec<&lens_db::LensEntry> = match row
+                                        .user_focal
+                                        .trim()
+                                        .parse::<u16>()
+                                        .ok()
+                                    {
+                                        Some(f) => lens_db::LENSES
+                                            .iter()
+                                            .filter(|e| e.focal_mm == f)
+                                            .collect(),
+                                        None => Vec::new(),
+                                    };
+                                    ui.add_enabled_ui(!locked, |ui| {
+                                        egui::ComboBox::from_id_salt(format!(
+                                            "lens-pick-{}",
+                                            row.stop
+                                        ))
+                                        .selected_text(if candidates.is_empty() {
+                                            t!("xpd_pick_none")
+                                        } else {
+                                            t!("xpd_pick")
+                                        })
+                                        .width(150.0)
+                                        .show_ui(ui, |ui| {
+                                            for e in candidates {
+                                                let label = format!(
+                                                    "{} ({:.1}mm)",
+                                                    e.name,
+                                                    e.xpd as f64 / 10.0
+                                                );
+                                                if ui.selectable_label(false, label).clicked() {
+                                                    row.name = e.name.to_string();
+                                                    row.xpd = e.xpd.to_string();
+                                                }
                                             }
-                                        }
+                                        });
                                     });
                                 });
                             });
