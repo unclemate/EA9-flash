@@ -1485,32 +1485,10 @@ impl App {
                                 ui.add_enabled_ui(!locked, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
-                                        // hint renders via weak_text_color =
-                                        // gray_out(noninteractive text color);
-                                        // push that toward plain gray for the
-                                        // hint only -- typed/picked text uses
-                                        // the interactive color and is unaffected
-                                        let old_nc = ui
-                                            .visuals()
-                                            .widgets
-                                            .noninteractive
-                                            .fg_stroke
-                                            .color;
-                                        ui.visuals_mut()
-                                            .widgets
-                                            .noninteractive
-                                            .fg_stroke
-                                            .color = egui::Color32::GRAY;
                                         let name_resp = ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
                                                 .desired_width(180.0_f32)
-                                                .hint_text(t!("xpd_pick")),
                                         );
-                                        ui.visuals_mut()
-                                            .widgets
-                                            .noninteractive
-                                            .fg_stroke
-                                            .color = old_nc;
                                         let popup_id = ui.make_persistent_id(format!(
                                             "lens-pick-{}",
                                             row.stop
