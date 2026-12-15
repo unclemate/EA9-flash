@@ -1476,44 +1476,51 @@ impl App {
                                 );
                             });
                             r.col(|ui| {
-                                // editable combo: type any name, or open the
-                                // popup and pick a lens from the DB -- picking
-                                // prefills the exit-pupil cell too
-                                // (add_enabled_ui keeps the whole combo inert while locked)
+                                // editable combo: type any name, and the arrow
+                                // opens the DB list (filtered by the row's
+                                // focal + typed text); picking prefills the
+                                // exit-pupil cell too. egui can't host a
+                                // TextEdit inside a ComboBox popup (clicking it
+                                // closes the popup, issue #2575), hence the
+                                // separate inline TextEdit.
                                 ui.add_enabled_ui(!locked, |ui| {
-                                egui::ComboBox::from_id_salt(format!("lens-pick-{}", row.stop))
-                                    .selected_text(if row.name.trim().is_empty() {
-                                        t!("xpd_pick")
-                                    } else {
-                                        row.name.clone().into()
-                                    })
-                                    .width(390.0)
-                                    .show_ui(ui, |ui| {
+                                    ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut row.name)
-                                                .desired_width(370.0_f32)
+                                                .desired_width(360.0_f32)
                                                 .hint_text(t!("xpd_pick")),
                                         );
-                                        ui.separator();
-                                        let focal = row.user_focal.trim().parse::<u16>().ok();
-                                        let q = row.name.trim().to_lowercase();
-                                        for e in lens_db::LENSES.iter() {
-                                            if focal != Some(e.focal_mm) {
-                                                continue;
+                                        egui::ComboBox::from_id_salt(format!(
+                                            "lens-pick-{}",
+                                            row.stop
+                                        ))
+                                        .selected_text("▾")
+                                        .width(26.0)
+                                        .show_ui(ui, |ui| {
+                                            let focal =
+                                                row.user_focal.trim().parse::<u16>().ok();
+                                            let q = row.name.trim().to_lowercase();
+                                            for e in lens_db::LENSES.iter() {
+                                                if focal != Some(e.focal_mm) {
+                                                    continue;
+                                                }
+                                                if !q.is_empty()
+                                                    && !e.name.to_lowercase().contains(&q)
+                                                {
+                                                    continue;
+                                                }
+                                                let label = format!(
+                                                    "{} ({:.1}mm)",
+                                                    e.name,
+                                                    e.xpd as f64 / 10.0
+                                                );
+                                                if ui.selectable_label(false, label).clicked() {
+                                                    row.name = e.name.to_string();
+                                                    row.xpd = e.xpd.to_string();
+                                                    ui.close_menu();
+                                                }
                                             }
-                                            if !q.is_empty()
-                                                && !e.name.to_lowercase().contains(&q)
-                                            {
-                                                continue;
-                                            }
-                                            let label =
-                                                format!("{} ({:.1}mm)", e.name, e.xpd as f64 / 10.0);
-                                            if ui.selectable_label(false, label).clicked() {
-                                                row.name = e.name.to_string();
-                                                row.xpd = e.xpd.to_string();
-                                                ui.close_menu();
-                                            }
-                                        }
+                                        });
                                     });
                                 });
                             });
