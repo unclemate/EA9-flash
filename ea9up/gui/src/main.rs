@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clock;
 mod ui;
 
 use eframe::egui;
@@ -98,6 +99,8 @@ fn init_logging() {
             .unwrap_or("unknown panic");
         log::error!("panic at {loc}: {payload}");
     }));
+    // wasm has no SystemTime (buf.timestamp() would panic): plain format there
+    #[cfg(not(target_arch = "wasm32"))]
     b.format(|buf, rec| {
         let (file, line) = (
             rec.file().unwrap_or("?").trim_end_matches(".rs"),
@@ -110,8 +113,10 @@ fn init_logging() {
             rec.level(),
             rec.args()
         )
-    })
-    .init();
+    });
+    #[cfg(target_arch = "wasm32")]
+    b.format(|buf, rec| writeln!(buf, "[{:5}] {}", rec.level(), rec.args()));
+    b.init();
 }
 
 fn sys_locale_or_default() -> String {

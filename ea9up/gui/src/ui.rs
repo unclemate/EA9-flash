@@ -59,7 +59,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::future::Future;
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use crate::clock::now_ms;
 use ea9up_core::transport::Transport;
 
 const STOPS: [&str; 27] = [
@@ -271,7 +272,7 @@ pub struct App {
     /// real progress of the in-flight cfg read, 0..1
     read_progress: f32,
     /// when the last cfg read succeeded -- drives the transient note
-    cfg_ok_at: Option<std::time::Instant>,
+    cfg_ok_at: Option<f64>,
     /// the flash pass is in its post-replug verification
     verifying: bool,
     /// the write pass is in its post-replug verification
@@ -285,7 +286,7 @@ pub struct App {
     logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
     /// second so plugging the EA9 fills the table without a manual rescan
-    poll_at: Instant,
+    poll_at: f64,
     /// last frame's rendered content height -- drives the window-height
     /// auto-fit (no dead space below, nothing clipped)
     content_h: f32,
@@ -347,7 +348,7 @@ impl App {
             dark: true,
             show_about: false,
             logo_tex: None,
-            poll_at: Instant::now(),
+            poll_at: 0.0,
             content_h: 0.0,
             content_w: 0.0,
         };
@@ -380,7 +381,7 @@ impl App {
                     // cfg read succeeded -- drop a leftover flash bar/status
                     self.flash_ok = false;
                     self.progress = 0.0;
-                    self.cfg_ok_at = Some(std::time::Instant::now());
+                    self.cfg_ok_at = Some(now_ms());
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
@@ -1109,9 +1110,9 @@ impl eframe::App for App {
         // auto-poll: once a second while idle.  Disconnected -> Rescan (full
         // config read); connected -> Ping (version only, keeps the table
         // editable and still notices an unplug).
-        if matches!(self.phase, Phase::Idle) && Instant::now() >= self.poll_at
+        if matches!(self.phase, Phase::Idle) && now_ms() >= self.poll_at
         {
-            self.poll_at = Instant::now() + Duration::from_secs(1);
+            self.poll_at = now_ms() + 1000.0;
             if self.version.is_none() {
                 self.fresh_connect = true;
                 let _ = self.cmd_tx.send(Command::Rescan { table: self.table_hint() });
@@ -1286,7 +1287,7 @@ impl App {
                 );
             } else if self
                 .cfg_ok_at
-                .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
+                .map(|t| now_ms() - t < 3000.0)
                 .unwrap_or(false)
             {
                 ui.label(
