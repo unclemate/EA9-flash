@@ -85,3 +85,6 @@ recovery_gate_title: "Recovery bundle ready"
 recovery_gate_body: "Flashing will continue. Download recovery.bin and keep it safe first -- it is the only way to restore the device after a failed flash or power loss. Flashing resumes only after you confirm the save."
 recovery_download: "Download recovery bundle"
 recovery_saved_continue: "Saved -- continue flashing"
+
+web_needs_chromium: "This browser does not support WebHID"
+web_needs_chromium_body: "The ea9up web app needs desktop Chrome / Edge (or another Chromium-based browser) over HTTPS. Please switch to a supported browser and retry."

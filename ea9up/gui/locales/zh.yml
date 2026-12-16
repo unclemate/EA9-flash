@@ -84,3 +84,6 @@ recovery_gate_title: "恢复包已就绪"
 recovery_gate_body: "刷写将继续。请先下载恢复包 recovery.bin 并妥善保存——它是刷机失败或断电后恢复设备的唯一手段。确认已保存后才能继续。"
 recovery_download: "下载恢复包"
 recovery_saved_continue: "已保存，继续刷写"
+
+web_needs_chromium: "此浏览器不支持 WebHID"
+web_needs_chromium_body: "ea9up 网页版需要 Chrome / Edge（或其他 Chromium 内核浏览器）桌面版，并通过 HTTPS 访问。请换用受支持的浏览器后重试。"

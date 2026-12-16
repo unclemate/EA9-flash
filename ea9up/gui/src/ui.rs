@@ -715,6 +715,12 @@ thread_local! {
     /// connect happens in a UI gesture (send_cmd_with_connect)
     static WEB_DEV: std::cell::RefCell<Option<ea9up_core::transport_web::WebHidTransport>> =
         std::cell::RefCell::new(None);
+    /// WebHID availability (Chromium only, secure context)
+    static HID_OK: bool = {
+        let nav = js_sys::Reflect::get(&js_sys::global(), &"navigator".into())
+            .unwrap_or(wasm_bindgen::JsValue::NULL);
+        js_sys::Reflect::has(&nav, &"hid".into()).unwrap_or(false)
+    };
 }
 
 /// wasm only: run a connect (requestDevice, needs the click's transient
