@@ -846,6 +846,10 @@ function __wbg_get_imports() {
             const ret = arg0.now();
             return ret;
         },
+        __wbg_now_463ac581d2fc7ea3: function() {
+            const ret = Date.now();
+            return ret;
+        },
         __wbg_now_e7c6795a7f81e10f: function(arg0) {
             const ret = arg0.now();
             return ret;
@@ -1238,7 +1242,7 @@ function __wbg_get_imports() {
     };
     return {
         __proto__: null,
-        "./ea9up-gui-36ac19d8232f8b5ddc6b010d74da0b75b57665245f3b59d32e166828f395292f382598f96d06b106ee02d1b393f3aa11_bg.js": import0,
+        "./ea9up-gui-382c0986f600d0fd826ccd702e2ee0d40e3768b0192d96e4d5bdc12b8787e3697573bbe8efe3bf7794e257c3d5a8a64c_bg.js": import0,
     };
 }
 
@@ -1658,7 +1662,7 @@ async function __wbg_init_once(module_or_path) {
     }
 
     if (module_or_path === undefined) {
-        module_or_path = new URL('ea9up-gui-36ac19d8232f8b5ddc6b010d74da0b75b57665245f3b59d32e166828f395292f382598f96d06b106ee02d1b393f3aa11_bg.wasm', import.meta.url);
+        module_or_path = new URL('ea9up-gui-382c0986f600d0fd826ccd702e2ee0d40e3768b0192d96e4d5bdc12b8787e3697573bbe8efe3bf7794e257c3d5a8a64c_bg.wasm', import.meta.url);
     }
     const imports = __wbg_get_imports();
 

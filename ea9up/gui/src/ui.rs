@@ -50,6 +50,8 @@ fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter(filter, exts).pick_file()
 }
 
+/// manifest picker on wasm stays a stub: manifests are an optional desktop
+/// convenience, the web flow flashes without one (v1 scope)
 #[cfg(target_arch = "wasm32")]
 fn pick_file(_filter: &str, _exts: &[&str]) -> Option<PathBuf> {
     None
@@ -92,7 +94,10 @@ pub enum Command {
     Rescan { table: TableHint },
     /// Flash the image, then write the table's names/exit pupils to the
     /// device -- one button, two verified passes.
-    FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange> },
+    FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange>,
+        /// web: the picked image already in memory (native: None, read
+        /// from `path`); sidecar patching has no disk on wasm
+        image: Option<(String, Vec<u8>)> },
 }
 
 /// How the worker should obtain the slot->av/focal table this rescan
@@ -223,6 +228,10 @@ fn visuals(dark: bool) -> egui::Visuals {
 
 pub struct App {
     rx: mpsc::Receiver<Msg>,
+    /// web: the picked image in memory; the slot is filled by the async
+    /// file dialog task and drained once per frame
+    web_image_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
+    web_image: Option<(String, Vec<u8>)>,
     /// a Msg sender for the wasm connect-first wrapper (worker has its own)
     msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
@@ -306,12 +315,15 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
         spawn_worker(cmd_rx, worker_tx);
+        let web_image_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
         let app = App {
             rx,
+            web_image_slot,
+            web_image: None,
             msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
@@ -841,11 +853,16 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                 }
             }
         },
-        Command::FlashAndWrite { path, manifest, changes } => {
+        Command::FlashAndWrite { path, manifest, changes, image } => {
             let _ = tx.send(Msg::Busy);
             // patch ONCE; both passes must see the patched image or the
             // write pass would re-flash the raw file over the patches
-            match patched_image(&path) {
+            let patched = match image {
+                Some((name, bytes)) => patched_image_bytes(&bytes)
+                    .map_err(|e| { log::warn!("web image {name}: {e}"); e }),
+                None => patched_image(&path),
+            };
+            match patched {
                 Err(e) => report(tx, &e),
                 Ok(patched) => {
                     if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), tx, open, false).await {
@@ -900,6 +917,16 @@ fn patched_image(path: &std::path::Path) -> Result<Vec<u8>> {
         }
     }
     Ok(patched)
+}
+
+/// web: same patching from in-memory bytes; the sidecar-from-disk pass has
+/// no filesystem on wasm, so picked images arrive unpatched by the sidecar.
+fn patched_image_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
+    if !is_pseudo {
+        ea9up_core::pseudo::validate_app(bytes)?;
+    }
+    Ok(bytes.to_vec())
 }
 
 /// device flash address of the lens table: locate() it in the RAW image
@@ -1109,6 +1136,14 @@ impl eframe::App for App {
             self.last_error = Some(t!("close_while_busy").to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        let picked = self.web_image_slot.borrow_mut().take();
+        if let Some((name, bytes)) = picked {
+            log::info!("image loaded in memory: {name} ({} bytes)", bytes.len());
+            self.image_path = Some(PathBuf::from(&name));
+            self.sidecar_path = Some(PathBuf::from("ea9up.json"));
+            self.web_image = Some((name, bytes));
+            self.load_sidecar();
+        }
         self.try_msg();
         // auto-poll: once a second while idle.  Disconnected -> Rescan (full
         // config read); connected -> Ping (version only, keeps the table
@@ -1315,6 +1350,22 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let slot = self.web_image_slot.clone();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            if let Some(handle) = rfd::AsyncFileDialog::new()
+                                .add_filter("bin", &["bin"])
+                                .pick_file()
+                                .await
+                            {
+                                let name = handle.file_name();
+                                let bytes = handle.read().await;
+                                *slot.borrow_mut() = Some((name, bytes));
+                            }
+                        });
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let Some(p) = pick_file("bin", &["bin"]) {
                         log::info!("image picked: {}", p.display());
                         self.image_path = Some(p.clone());
@@ -1794,7 +1845,8 @@ impl App {
                 self.table_dirty = true;
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
-                let cmd = Command::FlashAndWrite { path, manifest, changes };
+                let image = self.web_image.clone();
+                let cmd = Command::FlashAndWrite { path, manifest, changes, image };
                 #[cfg(target_arch = "wasm32")]
                 send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
                 #[cfg(not(target_arch = "wasm32"))]
