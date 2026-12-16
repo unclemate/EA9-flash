@@ -37,6 +37,8 @@ pub mod bootproto;
 pub mod transport;
 #[cfg(feature = "native-hid")]
 pub mod transport_hid;
+#[cfg(target_arch = "wasm32")]
+pub mod transport_web;
 pub mod cfg;
 pub mod pseudo;
 pub mod lens_db;

@@ -905,11 +905,14 @@ version = "0.3.0"
 dependencies = [
  "futures-executor",
  "hidapi",
+ "js-sys",
  "log",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
