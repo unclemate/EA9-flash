@@ -12,6 +12,18 @@ use ea9up_core::lens_db;
 use ea9up_core::lens_table::{self, FOCALS};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = ea9upBridge)]
+    fn bridge_download(name: &str, bytes: &[u8]);
+}
+
+// native never reaches the gate (recovery_pending stays None); a stub
+// keeps the shared render method compiling
+#[cfg(not(target_arch = "wasm32"))]
+fn bridge_download(_name: &str, _bytes: &[u8]) {}
+
 #[cfg(not(target_arch = "wasm32"))]
 use ea9up_core::transport_hid;
 
@@ -100,6 +112,8 @@ pub enum Command {
     /// Presence check while connected: version only, no cfg dump -- must
     /// not clobber a table the user is editing.
     Ping,
+    /// web: the user saved the offered recovery bundle -- resume the write
+    ConfirmRecovery,
     /// Full rescan: version + cfg, plus the slot table per `TableHint`.
     Rescan { table: TableHint },
     /// Flash the image, then write the table's names/exit pupils to the
@@ -130,6 +144,10 @@ pub enum Msg {
     /// connect-phase read progress (0..1): check -> table -> cfg
     ReadProgress(f32),
     ReplugWait,
+    /// web: the recovery bundle is built and offered as a download; the
+    /// write pass pauses until the user confirms the save
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    RecoveryBundle(Vec<u8>),
     /// the write-params pass started -- its progress/replug texts differ
     WritePhase,
     FlashDone,
@@ -246,6 +264,13 @@ pub struct App {
     web_image: Option<(String, Vec<u8>)>,
     web_manifest_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
     web_manifest: Option<(String, Vec<u8>)>,
+    /// web: pending recovery bundle awaiting "saved" confirmation
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    recovery_pending: Option<Vec<u8>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    recovery_saved: bool,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    recovery_confirmed: Confirm,
     /// a Msg sender for the wasm connect-first wrapper (worker has its own)
     msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
@@ -328,7 +353,13 @@ impl App {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
+        let recovery_confirmed: Confirm = std::rc::Rc::new(std::cell::RefCell::new(false));
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+        let worker_confirmed: Confirm = recovery_confirmed.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         spawn_worker(cmd_rx, worker_tx);
+        #[cfg(target_arch = "wasm32")]
+        spawn_worker_confirmed(cmd_rx, worker_tx, worker_confirmed);
         let web_image_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let web_manifest_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let rows = FOCALS
@@ -341,6 +372,9 @@ impl App {
             web_image: None,
             web_manifest_slot,
             web_manifest: None,
+            recovery_pending: None,
+            recovery_saved: false,
+            recovery_confirmed,
             msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
@@ -400,6 +434,38 @@ impl App {
 
     fn locked(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
+    }
+
+    /// web: the write pass is paused until the recovery bundle is saved
+    fn render_recovery_gate(&mut self, ctx: &egui::Context) {
+        let Some(bytes) = self.recovery_pending.clone() else { return };
+        let mut open = true;
+        egui::Window::new(t!("recovery_gate_title"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(t!("recovery_gate_body"));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("recovery_download")).clicked() {
+                        bridge_download("recovery.bin", &bytes);
+                        self.recovery_saved = true;
+                    }
+                    if ui
+                        .add_enabled(self.recovery_saved, egui::Button::new(t!("recovery_saved_continue")))
+                        .clicked()
+                    {
+                        let _ = self.cmd_tx.send(Command::ConfirmRecovery);
+                        self.recovery_pending = None;
+                        self.recovery_saved = false;
+                    }
+                });
+            });
+        // keep repainting while the gate is up (worker polls the flag)
+        if self.recovery_pending.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
     }
 
     fn try_msg(&mut self) {
@@ -538,6 +604,15 @@ impl App {
                     // round's 100% must not bleed into this phase's label
                     self.progress = 0.0;
                 }
+                Msg::RecoveryBundle(bytes) => {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        self.recovery_pending = Some(bytes);
+                        self.recovery_saved = false;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = bytes;
+                }
                 Msg::FlashDone => {
                     self.progress = 0.0;
                     self.write_pass = false;
@@ -591,25 +666,30 @@ impl App {
 /// dropped by the bridge) of the once-authorized device.
 pub(crate) type OpenFut<D> = Pin<Box<dyn Future<Output = Result<BootProto<D>>>>>;
 pub(crate) type OpenFn<D> = dyn Fn() -> OpenFut<D> + 'static;
+/// web: the write pass resumes when this flips true (recovery saved).
+/// Native never flips it -- the bundle goes to disk instead.
+pub(crate) type Confirm = std::rc::Rc<std::cell::RefCell<bool>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
     let open = || -> OpenFut<transport_hid::HidTransport> {
         Box::pin(async { Ok(BootProto::new(transport_hid::open(VID, PID)?)) })
     };
-    std::thread::spawn(move || block_on(worker(cmd_rx, tx, &open)));
+    // native: the flag never flips (the bundle goes to disk); a local one
+    // satisfies the shared signature
+    std::thread::spawn(move || {
+        let confirmed: Confirm = std::rc::Rc::new(std::cell::RefCell::new(false));
+        block_on(worker(cmd_rx, tx, &open, &confirmed))
+    });
 }
 
+/// wasm: the worker also needs the shared recovery-confirmation flag
 #[cfg(target_arch = "wasm32")]
-thread_local! {
-    /// the once-authorized WebHID device; the worker never prompts -- the
-    /// connect happens in a UI gesture (send_cmd_with_connect)
-    static WEB_DEV: std::cell::RefCell<Option<ea9up_core::transport_web::WebHidTransport>> =
-        std::cell::RefCell::new(None);
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
+pub(crate) fn spawn_worker_confirmed(
+    cmd_rx: mpsc::Receiver<Command>,
+    tx: Sender<Msg>,
+    confirmed: std::rc::Rc<std::cell::RefCell<bool>>,
+) {
     let open = || -> OpenFut<ea9up_core::transport_web::WebHidTransport> {
         Box::pin(async {
             let mut t = WEB_DEV
@@ -624,7 +704,17 @@ pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
             Ok(BootProto::new(t))
         })
     };
-    wasm_bindgen_futures::spawn_local(async move { worker(cmd_rx, tx, &open).await });
+    wasm_bindgen_futures::spawn_local(async move {
+        worker(cmd_rx, tx, &open, &confirmed).await;
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// the once-authorized WebHID device; the worker never prompts -- the
+    /// connect happens in a UI gesture (send_cmd_with_connect)
+    static WEB_DEV: std::cell::RefCell<Option<ea9up_core::transport_web::WebHidTransport>> =
+        std::cell::RefCell::new(None);
 }
 
 /// wasm only: run a connect (requestDevice, needs the click's transient
@@ -676,6 +766,7 @@ async fn worker<D: Transport + 'static>(
     cmd_rx: mpsc::Receiver<Command>,
     tx: Sender<Msg>,
     open: &OpenFn<D>,
+    confirmed: &Confirm,
 ) {
     loop {
         // recv() would block the JS thread forever on wasm; poll + sleep
@@ -693,10 +784,10 @@ async fn worker<D: Transport + 'static>(
         // the wasm task just dies to the console)
         #[cfg(not(target_arch = "wasm32"))]
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            block_on(handle_command(cmd, &tx, open))
+            block_on(handle_command(cmd, &tx, open, confirmed))
         }));
         #[cfg(target_arch = "wasm32")]
-        let _outcome = handle_command(cmd, &tx, open).await;
+        let _outcome = handle_command(cmd, &tx, open, confirmed).await;
         #[cfg(not(target_arch = "wasm32"))]
         if outcome.is_err() {
             log::error!("worker panicked while handling a command");
@@ -705,11 +796,19 @@ async fn worker<D: Transport + 'static>(
     }
 }
 
-async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, open: &OpenFn<D>) {
+async fn handle_command<D: Transport + 'static>(
+    cmd: Command,
+    tx: &Sender<Msg>,
+    open: &OpenFn<D>,
+    confirmed: &Confirm,
+) {
     let report = |tx: &Sender<Msg>, e: &Error| {
         let _ = tx.send(Msg::Failed(e.to_string()));
     };
     match cmd {
+        Command::ConfirmRecovery => {
+            *confirmed.borrow_mut() = true;
+        }
         Command::Ping => match open().await {
             Err(Error::NoDevice) => {
                 let _ = tx.send(Msg::NoDevice);
@@ -890,7 +989,7 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                     // now, so the write pass matches; nothing to write
                     // -> one pass only
                     if !changes.is_empty() {
-                        if let Err(e) = do_write(&patched, changes, tx, open).await {
+                        if let Err(e) = do_write(&patched, changes, tx, open, confirmed).await {
                             report(tx, &e);
                         }
                     }
@@ -1015,7 +1114,10 @@ async fn do_write<D: Transport + 'static>(
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
+    confirmed: &Confirm,
 ) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = confirmed;
     let _ = tx.send(Msg::WritePhase);
     let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
     std::fs::create_dir_all(&bundle_dir)?;
@@ -1057,7 +1159,26 @@ async fn do_write<D: Transport + 'static>(
             p.set_progress(Some(Box::new(move |f| {
                 let _ = progress_tx.send(Msg::Progress(f));
             })));
+            #[cfg(not(target_arch = "wasm32"))]
             block_on(pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir))?;
+            // web: no disk -- offer the bundle as a download and pause until
+            // the user confirms the save; only then may START leave
+            #[cfg(target_arch = "wasm32")]
+            {
+                let bundle = pipeline::build_recovery_bundle(&st);
+                let _ = tx.send(Msg::RecoveryBundle(bundle));
+                *confirmed.borrow_mut() = false;
+                let deadline = now_ms() + 5.0 * 60.0 * 1000.0;
+                while !*confirmed.borrow_mut() {
+                    if now_ms() > deadline {
+                        return Err(Error::Refused(
+                            "the recovery bundle was not confirmed as saved within 5 minutes -- flashing aborted".into(),
+                        ));
+                    }
+                    sleep_ms(200).await;
+                }
+                block_on(pipeline::write_params_bare(&mut p, &st, app, &new_cfg))?;
+            }
         }
     }
     let _ = tx.send(Msg::ReplugWait);
@@ -1163,6 +1284,7 @@ impl eframe::App for App {
             self.last_error = Some(t!("close_while_busy").to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        self.render_recovery_gate(ctx);
         let picked_m = self.web_manifest_slot.borrow_mut().take();
         if let Some((name, bytes)) = picked_m {
             log::info!("manifest loaded in memory: {name}");

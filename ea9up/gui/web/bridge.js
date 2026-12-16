@@ -124,6 +124,18 @@ function makeBridge(hid) {
       attach(dev);
     },
 
+    // web substitute for "the recovery bundle is on disk": a browser
+    // download; the UI gates the flash on the user confirming the save
+    download(name, bytes) {
+      const blob = new Blob([bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)]);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    },
+
     // after a physical replug the cached HIDDevice object is stale; pick the
     // (already authorized) device back up from getDevices -- no prompt
     async reacquire(vid, pid) {

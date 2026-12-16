@@ -212,6 +212,39 @@ fn app_matches_installed(state: &DeviceState, app_for_flash: &[u8]) -> bool {
         .all(|&b| b == 0x00 || b == 0xFF)
 }
 
+/// The recovery bundle (original app + cfg) -- the documented recovery for
+/// any failure or power loss.  Callers must persist it BEFORE START.
+pub fn build_recovery_bundle(state: &DeviceState) -> Vec<u8> {
+    let mut bundle = state.app.clone();
+    bundle.extend_from_slice(&state.cfg);
+    bundle
+}
+
+/// Flash [app][pad][new_cfg] and return the recovery bundle bytes.  The
+/// caller must have persisted `build_recovery_bundle(state)` (or taken this
+/// return value to disk) BEFORE calling: nothing here touches the disk --
+/// the web backend holds the bundle in memory behind a download gate.
+pub async fn write_params_bare<T: Transport>(
+    proto: &mut BootProto<T>,
+    state: &DeviceState,
+    app_for_flash: &[u8],
+    new_cfg: &[u8; 4096],
+) -> Result<Vec<u8>> {
+    if !app_matches_installed(state, app_for_flash) {
+        return Err(Error::Refused(
+            "the supplied image does not match the installed firmware -- \
+             write-params flashes the image it runs on; use the flash \
+             command with a manifest to change firmware first"
+                .into(),
+        ));
+    }
+    let image = compose(app_for_flash, new_cfg)?;
+    let bundle = build_recovery_bundle(state);
+    proto.start(state.version).await?;
+    proto.stream(&image).await?;
+    Ok(bundle)
+}
+
 /// Save the bundle, then flash [app][pad][new_cfg].  The caller closes the
 /// device, asks the user to replug, reopens, and calls `verify_write`.
 pub async fn write_params<T: Transport>(
@@ -230,10 +263,8 @@ pub async fn write_params<T: Transport>(
         ));
     }
     let image = compose(app_for_flash, new_cfg)?;
-    let mut bundle = state.app.clone();
-    bundle.extend_from_slice(&state.cfg);
     let bundle_path = bundle_dir.join("recovery.bin");
-    atomic_write(&bundle_path, &bundle)?;
+    atomic_write(&bundle_path, &build_recovery_bundle(state))?;
     proto.start(state.version).await?;
     proto.stream(&image).await?;
     Ok(bundle_path)

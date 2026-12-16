@@ -80,3 +80,8 @@ av_duplicate: "dial stop %{stop} duplicates another row -- one dial position bin
 focal_invalid: "focal must be an integer in 10..=1000"
 legacy_cfg_refuse: "the device still runs the old cfg key format -- only the firmware was flashed; unplug/replug, then edit and write the parameters again"
 combo_arrow: "▼"
+
+recovery_gate_title: "Recovery bundle ready"
+recovery_gate_body: "Flashing will continue. Download recovery.bin and keep it safe first -- it is the only way to restore the device after a failed flash or power loss. Flashing resumes only after you confirm the save."
+recovery_download: "Download recovery bundle"
+recovery_saved_continue: "Saved -- continue flashing"

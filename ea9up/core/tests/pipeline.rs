@@ -3,7 +3,7 @@ use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg;
 use ea9up_core::error::Error;
 use ea9up_core::pipeline::{
-    apply_changes, read_device, verify_write, write_params, CfgChange,
+    apply_changes, read_device, verify_write, write_params, write_params_bare, CfgChange,
 };
 use ea9up_core::transport::MockTransport;
 use std::path::PathBuf;
@@ -169,6 +169,43 @@ fn write_params_saves_the_bundle_before_start_and_streams_the_pseudo_image() {
     want.resize(APP_BYTES, 0);
     want.extend_from_slice(&blank_cfg());
     assert_eq!(bundle, want, "recovery bundle = original app + cfg");
+
+    // the web path (no disk): write_params_bare must stream the exact same
+    // bytes and return the identical bundle
+    let chunks = 0x18400usize / 64 + 1;
+    let mut mock2 = MockTransport::new();
+    let mut start_rep = [0u8; 64];
+    start_rep[..4].copy_from_slice(&ea9up_core::consts::MAGIC);
+    start_rep[4..6].copy_from_slice(&[0x01, 0x01]);
+    mock2.push_reply(start_rep);
+    for _ in 0..chunks {
+        mock2.push_reply([0u8; 64]);
+    }
+    let mut p2 = BootProto::new(mock2);
+    let bundle2 = block_on(write_params_bare(&mut p2, &state, &app, &want_cfg)).unwrap();
+    assert_eq!(bundle2, want, "bare bundle = build_recovery_bundle(state)");
+    assert_eq!(
+        p2.into_inner().sends(),
+        {
+            // re-run the disk variant's sends? they are gone with p -- compare
+            // against the first run's scripted expectation instead: the sends
+            // are [START][chunks...] and bare must match the disk sequence,
+            // proven by re-running write_params on a fresh mock and comparing
+            let chunks = 0x18400usize / 64 + 1;
+            let mut mock3 = MockTransport::new();
+            let mut start_rep = [0u8; 64];
+            start_rep[..4].copy_from_slice(&ea9up_core::consts::MAGIC);
+            start_rep[4..6].copy_from_slice(&[0x01, 0x01]);
+            mock3.push_reply(start_rep);
+            for _ in 0..chunks {
+                mock3.push_reply([0u8; 64]);
+            }
+            let mut p3 = BootProto::new(mock3);
+            block_on(write_params(&mut p3, &state, &app, &want_cfg, &dir)).unwrap();
+            p3.into_inner().sends()
+        },
+        "bare and disk variants send the identical byte sequence"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
