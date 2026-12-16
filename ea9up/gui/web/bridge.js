@@ -12,6 +12,9 @@ function makeBridge(hid) {
   hid.addEventListener("inputreport", (ev) => {
     for (const entry of [...pending]) {
       if (entry.dev !== ev.device) continue;
+      // only 64-byte reports are protocol replies; the device may also emit
+      // other-collection frames (diagnostics) that must be ignored here
+      if (ev.data.byteLength !== 64) continue;
       const u8 = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
       pending.delete(entry);
       clearTimeout(entry.timer);

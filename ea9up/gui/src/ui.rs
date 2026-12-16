@@ -699,7 +699,8 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                     Ok(version) => {
                         let _ = tx.send(Msg::Connected { version, reading: false });
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        log::warn!("ping failed, treating as disconnected: {e}");
                         let _ = tx.send(Msg::NoDevice);
                     }
                 }
@@ -721,6 +722,7 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                     // just-replugged device can drop USB once more; the
                     // next auto-poll rescans -- never show it as an error
                     Err(e) if hid_disconnect(&e) => {
+                        log::warn!("rescan: disconnect-class error: {e}");
                         let _ = tx.send(Msg::NoDevice);
                         return;
                     }
@@ -730,6 +732,7 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                     }
                 };
                 if version == (0, 0, 0) {
+                    log::warn!("rescan: version 0.0.0 -- app image missing/invalid or desynced reply");
                     let _ = tx.send(Msg::NoDevice);
                     return;
                 }
