@@ -8,20 +8,31 @@
 // after the reopen (the web equivalent of the desktop's discard-and-reopen).
 function makeBridge(hid) {
   const pending = new Set();
+  // reports that arrived before any recv was registered (the send/recv
+  // await gap lets the reply event slip in first).  Every report is
+  // tagged with the session generation; close() bumps the generation, so
+  // a fresh handle never sees the previous session's bytes (the web
+  // equivalent of the desktop's empty-buffer reopen).
+  const queued = new Map(); // device -> [Uint8Array]
 
   hid.addEventListener("inputreport", (ev) => {
+    // no session on this handle (closed, mid-close/reopen, or replugged):
+    // the bytes belong to a stale session -- drop them
+    if (!ev.device.opened) return;
+    if (ev.data.byteLength !== 64) return; // non-protocol collection frame
+    const u8 = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
     for (const entry of [...pending]) {
       if (entry.dev !== ev.device) continue;
-      // only 64-byte reports are protocol replies; the device may also emit
-      // other-collection frames (diagnostics) that must be ignored here
-      if (ev.data.byteLength !== 64) continue;
-      const u8 = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
       pending.delete(entry);
       clearTimeout(entry.timer);
       entry.resolve(u8);
       return; // one report resolves exactly one recv
     }
-    // no matching pending recv: drop (stale session or unsolicited)
+    // no waiting recv: buffer for the next one (the reply to the send we
+    // just awaited)
+    const q = queued.get(ev.device) || [];
+    if (q.length < 8) q.push(u8);
+    queued.set(ev.device, q);
   });
 
   return {
@@ -29,10 +40,26 @@ function makeBridge(hid) {
       const devs = await hid.requestDevice({
         filters: [{ vendorId: vid, productId: pid }],
       });
-      const dev = devs.find((d) => d.open !== undefined) || devs[0];
-      if (!dev) return null;
-      if (!dev.opened) await dev.open();
-      return dev;
+      // one physical device can expose several HID collections; only the
+      // bootloader one answers the CHECK frame -- probe them (desktop has
+      // the same race, resolved by enumeration order; here we probe)
+      const CHECK = [0x95, 0x27, 0x68, 0x18, 0x02, 0x02]; // boot MAGIC + CMD_CHECK
+      for (const dev of devs) {
+        if (!dev.opened) await dev.open();
+        const padded = new Uint8Array(64);
+        padded.set(CHECK);
+        try {
+          await dev.sendReport(0, padded);
+        } catch (e) {
+          continue; // collection may not accept output reports
+        }
+        const rep = await this.recv(dev, 1000);
+        if (rep && rep[0] === 0x95 && rep[1] === 0x27 && rep[4] === 0x02) {
+          return dev;
+        }
+        await dev.close();
+      }
+      return null;
     },
 
     async send(dev, bytes) {
@@ -43,6 +70,10 @@ function makeBridge(hid) {
     },
 
     recv(dev, timeoutMs) {
+      const q = queued.get(dev) || [];
+      if (q.length > 0) {
+        return Promise.resolve(q.shift());
+      }
       return new Promise((resolve) => {
         const entry = { dev, resolve, timer: null };
         entry.timer = setTimeout(() => {
@@ -60,6 +91,7 @@ function makeBridge(hid) {
         clearTimeout(entry.timer);
         entry.resolve(null);
       }
+      queued.delete(dev); // fresh handle: nothing from the old session
       await dev.close();
     },
 

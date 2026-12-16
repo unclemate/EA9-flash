@@ -18,7 +18,18 @@ function makeFakeHid() {
           opened: false,
           async open() { this.opened = true; },
           async close() { this.opened = false; },
-          async sendReport(_id, bytes) { this.lastSent = Array.from(bytes); },
+          async sendReport(_id, bytes) {
+            this.lastSent = Array.from(bytes);
+            // the bootloader answers a CHECK frame immediately: emulate it
+            const b = bytes;
+            if (b[0] === 0x95 && b[1] === 0x27 && b[4] === 0x02 && b[5] === 0x02) {
+              const rep = new Uint8Array(64);
+              rep[0] = 0x95; rep[1] = 0x27;
+              rep[4] = 0x02; rep[5] = 0x02;
+              rep[6] = 1; rep[7] = 8; rep[8] = 0;
+              setTimeout(() => this._emit(rep), 0);
+            }
+          },
           _emit(data) {
             for (const fn of listeners) fn({ device: this, data });
           },
