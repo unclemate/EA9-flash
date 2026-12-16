@@ -86,11 +86,20 @@ where
 impl Manifest {
     pub fn load(path: &Path) -> Result<Manifest> {
         let raw = std::fs::read_to_string(path)?;
-        serde_json::from_str(&raw).map_err(|e| Error::BadImage(format!("bad manifest: {e}")))
+        Self::from_bytes(&raw)
+    }
+
+    /// web: the manifest arrives as picked bytes, not a path
+    pub fn from_bytes(raw: &str) -> Result<Manifest> {
+        serde_json::from_str(raw).map_err(|e| Error::BadImage(format!("bad manifest: {e}")))
     }
 
     pub fn verify_hash(&self, image_path: &Path) -> Result<()> {
         let bytes = std::fs::read(image_path)?;
+        self.verify_hash_bytes(&bytes)
+    }
+
+    pub fn verify_hash_bytes(&self, bytes: &[u8]) -> Result<()> {
         let got = format!("{:x}", Sha256::digest(&bytes));
         if got != self.sha256 {
             return Err(Error::BadImage(format!(

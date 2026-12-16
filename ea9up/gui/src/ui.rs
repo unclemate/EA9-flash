@@ -50,11 +50,21 @@ fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter(filter, exts).pick_file()
 }
 
-/// manifest picker on wasm stays a stub: manifests are an optional desktop
-/// convenience, the web flow flashes without one (v1 scope)
+/// wasm: open the file dialog in the click's task and drop (name, bytes)
+/// into `slot`; the UI drains it once per frame
 #[cfg(target_arch = "wasm32")]
-fn pick_file(_filter: &str, _exts: &[&str]) -> Option<PathBuf> {
-    None
+fn pick_file_into(
+    filter: &'static str,
+    exts: &'static [&'static str],
+    slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
+) {
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Some(handle) = rfd::AsyncFileDialog::new().add_filter(filter, exts).pick_file().await {
+            let name = handle.file_name();
+            let bytes = handle.read().await;
+            *slot.borrow_mut() = Some((name, bytes));
+        }
+    });
 }
 use rust_i18n::t;
 use std::path::PathBuf;
@@ -97,7 +107,9 @@ pub enum Command {
     FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange>,
         /// web: the picked image already in memory (native: None, read
         /// from `path`); sidecar patching has no disk on wasm
-        image: Option<(String, Vec<u8>)> },
+        image: Option<(String, Vec<u8>)>,
+        /// web: the picked manifest json in memory (native: None)
+        manifest_bytes: Option<(String, Vec<u8>)> },
 }
 
 /// How the worker should obtain the slot->av/focal table this rescan
@@ -232,6 +244,8 @@ pub struct App {
     /// file dialog task and drained once per frame
     web_image_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
     web_image: Option<(String, Vec<u8>)>,
+    web_manifest_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
+    web_manifest: Option<(String, Vec<u8>)>,
     /// a Msg sender for the wasm connect-first wrapper (worker has its own)
     msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
@@ -316,6 +330,7 @@ impl App {
         let worker_tx = tx.clone();
         spawn_worker(cmd_rx, worker_tx);
         let web_image_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let web_manifest_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
@@ -324,6 +339,8 @@ impl App {
             rx,
             web_image_slot,
             web_image: None,
+            web_manifest_slot,
+            web_manifest: None,
             msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
@@ -853,7 +870,7 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
                 }
             }
         },
-        Command::FlashAndWrite { path, manifest, changes, image } => {
+        Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes } => {
             let _ = tx.send(Msg::Busy);
             // patch ONCE; both passes must see the patched image or the
             // write pass would re-flash the raw file over the patches
@@ -865,7 +882,7 @@ async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, 
             match patched {
                 Err(e) => report(tx, &e),
                 Ok(patched) => {
-                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), tx, open, false).await {
+                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), manifest_bytes.as_ref(), tx, open, false).await {
                         report(tx, &e);
                         return;
                     }
@@ -941,6 +958,9 @@ async fn do_flash<D: Transport + 'static>(
     patched: &[u8],
     raw_path: &std::path::Path,
     manifest_path: Option<&std::path::Path>,
+    // web: (name, json bytes); hash verifies against `patched` (the same
+    // bytes the user picked, before patching -- identical on web)
+    manifest_bytes: Option<&(String, Vec<u8>)>,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
     send_verified: bool,
@@ -952,13 +972,20 @@ async fn do_flash<D: Transport + 'static>(
         && installed_app[patched.len()..]
             .iter()
             .all(|&b| b == 0x00 || b == 0xFF);
-    let manifest = match manifest_path {
-        Some(mp) => {
+    let manifest = match (manifest_path, manifest_bytes) {
+        (Some(mp), _) => {
             let m = ea9up_core::pseudo::Manifest::load(mp)?;
             m.verify_hash(raw_path)?;
             Some(m)
         }
-        None => None,
+        (None, Some((_, mb))) => {
+            let text = String::from_utf8(mb.clone())
+                .map_err(|_| Error::BadImage("manifest json is not UTF-8".into()))?;
+            let m = ea9up_core::pseudo::Manifest::from_bytes(&text)?;
+            m.verify_hash_bytes(patched)?;
+            Some(m)
+        }
+        (None, None) => None,
     };
     let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, matches)?;
     {
@@ -1135,6 +1162,12 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && self.locked() {
             self.last_error = Some(t!("close_while_busy").to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let picked_m = self.web_manifest_slot.borrow_mut().take();
+        if let Some((name, bytes)) = picked_m {
+            log::info!("manifest loaded in memory: {name}");
+            self.manifest_path = Some(PathBuf::from(&name));
+            self.web_manifest = Some((name, bytes));
         }
         let picked = self.web_image_slot.borrow_mut().take();
         if let Some((name, bytes)) = picked {
@@ -1353,15 +1386,17 @@ impl App {
                     #[cfg(target_arch = "wasm32")]
                     {
                         let slot = self.web_image_slot.clone();
+                        let mslot = self.web_manifest_slot.clone();
                         wasm_bindgen_futures::spawn_local(async move {
-                            if let Some(handle) = rfd::AsyncFileDialog::new()
-                                .add_filter("bin", &["bin"])
-                                .pick_file()
-                                .await
-                            {
+                            let dlg = rfd::AsyncFileDialog::new().add_filter("bin", &["bin"]);
+                            if let Some(handle) = dlg.pick_file().await {
                                 let name = handle.file_name();
                                 let bytes = handle.read().await;
                                 *slot.borrow_mut() = Some((name, bytes));
+                                // the manifest usually sits next to the image:
+                                // offer the json picker right away (the user
+                                // can cancel -- the button still works)
+                                pick_file_into("json", &["json"], mslot);
                             }
                         });
                     }
@@ -1395,6 +1430,9 @@ impl App {
                     .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
                     .clicked()
                 {
+                    #[cfg(target_arch = "wasm32")]
+                    pick_file_into("json", &["json"], self.web_manifest_slot.clone());
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let Some(p) = pick_file("json", &["json"]) {
                         log::info!("manifest picked: {}", p.display());
                         self.manifest_path = Some(p);
@@ -1846,7 +1884,8 @@ impl App {
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
                 let image = self.web_image.clone();
-                let cmd = Command::FlashAndWrite { path, manifest, changes, image };
+                let manifest_bytes = self.web_manifest.clone();
+                let cmd = Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes };
                 #[cfg(target_arch = "wasm32")]
                 send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
                 #[cfg(not(target_arch = "wasm32"))]
