@@ -12,7 +12,48 @@ use ea9up_core::lens_db;
 use ea9up_core::lens_table::{self, FOCALS};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
+#[cfg(not(target_arch = "wasm32"))]
 use ea9up_core::transport_hid;
+
+/// wasm compile stub: the real WebHID transport replaces this in the web
+/// tasks; everything here only has to type-check.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod transport_hid {
+    use ea9up_core::error::{Error, Result};
+    use ea9up_core::transport::Transport;
+    use std::time::Duration;
+
+    pub struct HidTransport;
+
+    impl Transport for HidTransport {
+        async fn send(&mut self, _payload: &[u8]) -> Result<()> {
+            Err(Error::NoDevice)
+        }
+        async fn recv(&mut self, _timeout_ms: u32) -> Result<[u8; 64]> {
+            Err(Error::NoDevice)
+        }
+    }
+
+    pub fn open(_vid: u16, _pid: u16) -> Result<HidTransport> {
+        Err(Error::NoDevice)
+    }
+
+    pub fn replug_settle() -> Duration {
+        Duration::from_millis(800)
+    }
+}
+
+/// File picker: native rfd; wasm wires AsyncFileDialog in the web-file task
+/// (until then it picks nothing, keeping the page compileable).
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter(filter, exts).pick_file()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pick_file(_filter: &str, _exts: &[&str]) -> Option<PathBuf> {
+    None
+}
 use rust_i18n::t;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -1173,7 +1214,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
+                    if let Some(p) = pick_file("bin", &["bin"]) {
                         log::info!("image picked: {}", p.display());
                         self.image_path = Some(p.clone());
                         self.sidecar_path = Some(p.with_file_name("ea9up.json"));
@@ -1202,7 +1243,7 @@ impl App {
                     .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
                     .clicked()
                 {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("json", &["json"]).pick_file() {
+                    if let Some(p) = pick_file("json", &["json"]) {
                         log::info!("manifest picked: {}", p.display());
                         self.manifest_path = Some(p);
                     }

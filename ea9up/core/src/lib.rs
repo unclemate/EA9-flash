@@ -35,6 +35,7 @@ mod tests {
 }
 pub mod bootproto;
 pub mod transport;
+#[cfg(feature = "native-hid")]
 pub mod transport_hid;
 pub mod cfg;
 pub mod pseudo;

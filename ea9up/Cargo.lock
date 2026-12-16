@@ -927,6 +927,9 @@ dependencies = [
  "rust-i18n",
  "sha2",
  "sys-locale",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
