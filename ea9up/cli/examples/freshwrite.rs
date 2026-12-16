@@ -6,7 +6,7 @@ fn main() {
     let version = {
         let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("open");
         let mut p = ea9up_core::bootproto::BootProto::new(dev);
-        p.check().expect("check")
+        ea9up_core::block_on(p.check()).expect("check")
     };
     println!("firmware {}.{}.{}", version.0, version.1, version.2);
 
@@ -38,7 +38,7 @@ fn main() {
     let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("reopen");
     let mut p = ea9up_core::bootproto::BootProto::new(dev);
     p.set_progress(Some(Box::new(|f| eprint!("\r{:>3.0}%", (f * 100.0).clamp(0.0, 100.0)))));
-    p.start(version).expect("start");
-    p.stream(&image).expect("stream");
+    ea9up_core::block_on(p.start(version)).expect("start");
+    ea9up_core::block_on(p.stream(&image)).expect("stream");
     println!("\nflashed -- unplug and replug the adapter");
 }

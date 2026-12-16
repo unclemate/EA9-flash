@@ -11,7 +11,7 @@ fn main() {
     for chunk in [0x8400u32, 0x8600, 0x400, 0x0] {
         let off = base + chunk;
         let idx = chunk as usize; // image file is APP_BASE-relative
-        let got = p.dump(off, 16).expect("dump");
+        let got = ea9up_core::block_on(p.dump(off, 16)).expect("dump");
         let want = &img[idx..idx + 16];
         println!(
             "@+{chunk:#x}: got {:02x?} want {:02x?} {}",

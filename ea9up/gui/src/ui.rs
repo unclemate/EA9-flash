@@ -3,6 +3,7 @@
 //! moment a write starts until verification finishes.
 
 use eframe::egui;
+use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
 use ea9up_core::consts::{VID, PID};
@@ -532,7 +533,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     // each poll that long, so ping with 1 s and treat any
                     // no-answer as gone
                     p.set_timeout(1000);
-                    match p.check() {
+                    match block_on(p.check()) {
                         Ok(version) => {
                             let _ = tx.send(Msg::Connected { version, reading: false });
                         }
@@ -555,10 +556,10 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                 Ok(mut p) => {
                     let cfg_of = |p: &mut BootProto<transport_hid::HidTransport>| -> Result<[u8; 4096]> {
                         let mut cfg = [0xFF; 4096];
-                        cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize)?);
+                        cfg.copy_from_slice(&block_on(p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize))?);
                         Ok(cfg)
                     };
-                    let version = match p.check() {
+                    let version = match block_on(p.check()) {
                         Ok(v) => v,
                         // just-replugged device can drop USB once more; the
                         // next auto-poll rescans -- never show it as an error
@@ -584,7 +585,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     let slot_focals = match table {
                         TableHint::Addr(addr) => {
                             let _ = tx.send(Msg::ReadProgress(0.1));
-                            match p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27) {
+                            match block_on(p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27)) {
                                 Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
                                     Ok(sf) => Some(sf),
                                     Err(e) => {
@@ -601,7 +602,7 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                         TableHint::Scan => {
                             let mut win = Vec::new();
                             for k in 0..4u32 {
-                                match p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384) {
+                                match block_on(p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384)) {
                                     Ok(c) => {
                                         win.extend_from_slice(&c);
                                         let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
@@ -760,8 +761,8 @@ fn do_flash(
     send_verified: bool,
 ) -> Result<()> {
     let mut p = open()?;
-    let installed = p.check()?;
-    let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
+    let installed = block_on(p.check())?;
+    let installed_app = block_on(p.dump(ea9up_core::consts::APP_BASE, patched.len()))?;
     let matches = installed_app.starts_with(&patched)
         && installed_app[patched.len()..]
             .iter()
@@ -786,8 +787,8 @@ fn do_flash(
         }
     });
     let res = || -> Result<()> {
-        p.start(version)?;
-        p.stream(&patched)?;
+        block_on(p.start(version))?;
+        block_on(p.stream(&patched))?;
         Ok(())
     }();
     // join the pump BEFORE any further Msg: a late Progress arriving after
@@ -798,9 +799,9 @@ fn do_flash(
     log::info!("stream done, waiting for replug to verify");
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_stream(p, &patched, &|f| {
+        block_on(pipeline::verify_stream(p, &patched, &|f| {
             let _ = tx.send(Msg::Progress(f));
-        })
+        }))
     })?;
     if send_verified {
         let _ = tx.send(Msg::VerifiedOk { version });
@@ -826,11 +827,11 @@ fn do_write(
         // device into fabricated-reply mode; version from CHECK, cfg from a
         // short dump, app assumed = the image just flashed (the GUI write
         // always follows do_flash of this same image)
-        let version = p.check()?;
+        let version = block_on(p.check())?;
         let st = pipeline::DeviceState {
             version,
             app: padded(app),
-            cfg: pipeline::dump_cfg(&mut p)?,
+            cfg: block_on(pipeline::dump_cfg(&mut p))?,
         };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
         expected = ea9up_core::cfg::decode_region(&new_cfg)
@@ -862,7 +863,7 @@ fn do_write(
                 let _ = progress_tx.send(Msg::Progress(f));
             }
         });
-        let res = pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir);
+        let res = block_on(pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir));
         // join the pump BEFORE any further Msg (see do_flash)
         drop(p);
         pump.join().ok();
@@ -870,9 +871,9 @@ fn do_write(
     }
     let _ = tx.send(Msg::ReplugWait);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
+        block_on(pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
             let _ = tx.send(Msg::Progress(f));
-        })
+        }))
     })?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
@@ -888,7 +889,7 @@ fn verify_after_replug(
     let mut p = wait_replug(open)?;
     let mut last = Error::Timeout;
     for i in 0..5 {
-        match verify(&mut p).and_then(|_| p.check()) {
+        match verify(&mut p).and_then(|_| block_on(p.check())) {
             Ok(v) => return Ok(v),
             Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
                 log::warn!("verify attempt {} failed (transient): {e}", i + 1);

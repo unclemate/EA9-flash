@@ -42,3 +42,7 @@ pub mod lens_db;
 pub mod lens_table;
 pub mod pipeline;
 pub mod sidecar;
+
+/// Native callers (cli, gui worker threads) drive the async protocol with
+/// this; the wasm build awaits futures natively instead.
+pub use futures_executor::block_on;

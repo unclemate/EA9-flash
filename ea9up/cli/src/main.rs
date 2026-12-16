@@ -2,6 +2,7 @@
 //! English text only (the GUI owns i18n).  Every error prints the failed
 //! step and the recovery; exit code 1 on any error.
 
+use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
 use ea9up_core::consts::{APP_BASE, APP_MAX, VID, PID};
@@ -132,7 +133,7 @@ fn read_image(path: &str) -> Result<Vec<u8>> {
 
 fn cmd_check() -> Result<()> {
     let mut p = open_device()?;
-    let (a, b, c) = p.check()?;
+    let (a, b, c) = block_on(p.check())?;
     println!("device reports firmware {a}.{b}.{c}");
     Ok(())
 }
@@ -211,7 +212,7 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     };
 
     let mut p = open_device()?;
-    let installed = p.check()?;
+    let installed = block_on(p.check())?;
     log::info!("device reports firmware {}.{}.{}", installed.0, installed.1, installed.2);
     let manifest = match &manifest_path {
         Some(m) => {
@@ -221,23 +222,23 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         }
         None => None,
     };
-    let installed_app = p.dump(APP_BASE, APP_BYTES)?;
+    let installed_app = block_on(p.dump(APP_BASE, APP_BYTES))?;
     log::debug!("dumped app region, {} bytes", installed_app.len());
     let image_matches_installed = installed_app.starts_with(&patched)
         && installed_app[patched.len()..].iter().all(|&b| b == 0x00 || b == 0xFF);
     let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
     println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
     progress_printer(&mut p);
-    p.start(version)?;
+    block_on(p.start(version))?;
     // stream the whole app span padded with 0xFF: the erase follows the
     // written bytes, so an unpadded image would leave the previous bigger
     // build's tail behind -- exactly what `verify` then rejects
     log::info!("streaming {} bytes to 0x{APP_BASE:08X}", APP_BYTES);
-    p.stream(&{
+    block_on(p.stream(&{
         let mut v = patched.clone();
         v.resize(APP_BYTES as usize, 0xFF);
         v
-    })?;
+    }))?;
     println!("\n done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
     Ok(())
 }
@@ -250,7 +251,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn cmd_read_params() -> Result<()> {
     let mut p = open_device()?;
-    let st = pipeline::read_device(&mut p)?;
+    let st = block_on(pipeline::read_device(&mut p))?;
     println!("firmware {}.{}.{}", st.version.0, st.version.1, st.version.2);
     for (t, v, slot) in ea9up_core::cfg::decode_region(&st.cfg) {
         if t == ea9up_core::cfg::T_LENS {
@@ -353,11 +354,11 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
 
     // Pass 1: read, merge, save the bundle, flash.
     let mut p = open_device()?;
-    let mut st = if fresh {
+    let st = if fresh {
         // the big app-region dump wedges the device into fabricated-reply
         // mode, and the cfg may be poisoned anyway -- --fresh needs neither:
         // version from CHECK, cfg built from scratch, app = the image
-        let version = p.check()?;
+        let version = block_on(p.check())?;
         pipeline::DeviceState { version, app: padded_app(&app), cfg: [0xFF; 4096] }
     } else {
         // the big app-region dump of read_device wedges the device into
@@ -365,8 +366,8 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
         // whole stream without programming a page.  Safe read: version
         // from CHECK, cfg from a short dump, app = the image (which must
         // match the installed firmware; verify_write proves it after)
-        let version = p.check()?;
-        let cfg = pipeline::dump_cfg(&mut p)?;
+        let version = block_on(p.check())?;
+        let cfg = block_on(pipeline::dump_cfg(&mut p))?;
         // a pre-migration device keys its name/scale rows by focal: writing
         // them now would bury the records before the firmware can migrate
         // them -- flash the new firmware first, then write parameters
@@ -421,14 +422,14 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     // stream and garbage lands in flash (observed 2026-12-10)
     drop(p);
     let mut p = open_device()?;
-    pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir)?;
+    block_on(pipeline::write_params(&mut p, &st, &app, &new_cfg, &bundle_dir))?;
     drop(p);
     println!("flashed -- unplug and replug the adapter; waiting (up to 2 min)...");
 
     // Pass 2: after replug, verify against the decoded records.
     let mut p2 = wait_for_device(120)?;
     progress_printer(&mut p2);
-    pipeline::verify_write(&mut p2, &padded_app(&app), &expected, &[], true, &|_| {})?;
+    block_on(pipeline::verify_write(&mut p2, &padded_app(&app), &expected, &[], true, &|_| {}))?;
     println!("verified -- parameters written and flash checked");
     Ok(())
 }
@@ -589,12 +590,12 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         .ok_or_else(|| Error::Refused("verify needs an image path".into()))?;
     let app = patch_image(image_path, &read_image(image_path)?)?;
     let mut p = open_device()?;
-    let st = pipeline::read_device(&mut p)?;
+    let st = block_on(pipeline::read_device(&mut p))?;
     let expected: Vec<(u32, CfgValue)> = ea9up_core::cfg::decode_region(&st.cfg)
         .into_iter()
         .map(|(t, v, _)| (t, v))
         .collect();
-    pipeline::verify_write(&mut p, &padded_app(&app), &expected, &[], true, &|_| {})?;
+    block_on(pipeline::verify_write(&mut p, &padded_app(&app), &expected, &[], true, &|_| {}))?;
     println!("flash matches the image and the cfg decodes cleanly");
     Ok(())
 }

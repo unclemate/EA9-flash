@@ -1,3 +1,4 @@
+use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::consts::MAGIC;
 use ea9up_core::error::Error;
@@ -20,7 +21,7 @@ fn check_returns_the_scripted_version_and_sends_the_check_frame() {
     let mut mock = MockTransport::new();
     mock.push_reply(frame(&CMD_CHECK, &[1, 8, 0]));
     let mut p = BootProto::new(mock);
-    let ver = p.check().unwrap();
+    let ver = block_on(p.check()).unwrap();
     assert_eq!(ver, (1, 8, 0));
     let mut want = vec![0u8; 0];
     want.extend_from_slice(&MAGIC);
@@ -34,7 +35,7 @@ fn read_at_returns_raw_bytes_and_sends_the_read_frame() {
     let page: [u8; 64] = core::array::from_fn(|i| (i * 3) as u8);
     mock.push_reply(page);
     let mut p = BootProto::new(mock);
-    let got = p.read_at(0x5000).unwrap();
+    let got = block_on(p.read_at(0x5000)).unwrap();
     assert_eq!(got, page);
     let sent = p.into_inner().sends()[0].clone();
     assert_eq!(&sent[..4], &MAGIC);
@@ -53,7 +54,7 @@ fn stream_sends_chunks_and_zero_tail_and_fails_without_acks() {
         mock.push_reply([0u8; 64]);
     }
     let mut p = BootProto::new(mock);
-    p.stream(&image).unwrap();
+    block_on(p.stream(&image)).unwrap();
     let mock = p.into_inner();
     let sends = mock.sends().to_vec();
     let n = sends.len();
@@ -67,9 +68,9 @@ fn stream_sends_chunks_and_zero_tail_and_fails_without_acks() {
 
 #[test]
 fn stream_errors_when_the_device_stops_acking() {
-    let mut mock = MockTransport::new(); // no acks scripted
+    let mock = MockTransport::new(); // no acks scripted
     let mut p = BootProto::new(mock);
-    match p.stream(&vec![0u8; 100]) {
+    match block_on(p.stream(&vec![0u8; 100])) {
         Err(Error::Timeout) => {}
         other => panic!("expected Timeout, got {:?}", other.map(|_| ())),
     }
@@ -82,7 +83,7 @@ fn a_reply_with_bad_magic_is_a_protocol_error() {
     bad[0] = 0x00;
     mock.push_reply(bad);
     let mut p = BootProto::new(mock);
-    match p.check() {
+    match block_on(p.check()) {
         Err(Error::Protocol(_)) => {}
         other => panic!("expected Protocol, got {:?}", other.map(|_| ())),
     }
@@ -96,7 +97,7 @@ fn dump_reads_page_by_page() {
         mock.push_reply(page);
     }
     let mut p = BootProto::new(mock);
-    let got = p.dump(0x1C000, 192).unwrap();
+    let got = block_on(p.dump(0x1C000, 192)).unwrap();
     assert_eq!(got.len(), 192);
     assert_eq!(&got[..64], &page);
 }
