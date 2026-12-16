@@ -52,6 +52,30 @@ fn main() {
 
 /// Default info; `--log-level <lvl>` (or `=lvl`) on the command line or the
 /// RUST_LOG env var overrides it.
+// wasm: std stderr is a no-op, so env_logger's output never reaches the
+// console -- mirror log records into console.info/warn/error instead
+#[cfg(target_arch = "wasm32")]
+fn init_logging() {
+    struct ConsoleLogger;
+    impl log::Log for ConsoleLogger {
+        fn enabled(&self, meta: &log::Metadata) -> bool {
+            meta.level() <= log::Level::Debug
+        }
+        fn log(&self, record: &log::Record) {
+            let line = format!("[{:5}] {}: {}", record.level(), record.target(), record.args());
+            match record.level() {
+                log::Level::Error => web_sys::console::error_1(&line.into()),
+                log::Level::Warn => web_sys::console::warn_1(&line.into()),
+                _ => web_sys::console::info_1(&line.into()),
+            }
+        }
+        fn flush(&self) {}
+    }
+    let _ = log::set_boxed_logger(Box::new(ConsoleLogger));
+    log::set_max_level(log::LevelFilter::Debug);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn init_logging() {
     let args: Vec<String> = std::env::args().collect();
     let mut level = None;
