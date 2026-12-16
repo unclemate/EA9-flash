@@ -1078,16 +1078,18 @@ async fn do_flash<D: Transport + 'static>(
             .iter()
             .all(|&b| b == 0x00 || b == 0xFF);
     let manifest = match (manifest_path, manifest_bytes) {
-        (Some(mp), _) => {
-            let m = ea9up_core::pseudo::Manifest::load(mp)?;
-            m.verify_hash(raw_path)?;
-            Some(m)
-        }
-        (None, Some((_, mb))) => {
+        // web first: a picked manifest always carries bytes (its "path" is
+        // just the display name, there is no disk to read)
+        (_, Some((_, mb))) => {
             let text = String::from_utf8(mb.clone())
                 .map_err(|_| Error::BadImage("manifest json is not UTF-8".into()))?;
             let m = ea9up_core::pseudo::Manifest::from_bytes(&text)?;
             m.verify_hash_bytes(patched)?;
+            Some(m)
+        }
+        (Some(mp), None) => {
+            let m = ea9up_core::pseudo::Manifest::load(mp)?;
+            m.verify_hash(raw_path)?;
             Some(m)
         }
         (None, None) => None,
