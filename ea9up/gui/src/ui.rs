@@ -2092,7 +2092,13 @@ impl App {
             self.last_error = Some(t!("no_device_hint").to_string());
             return;
         };
-        let Ok(bytes) = std::fs::read(&image_path) else { return };
+        let bytes = match &self.web_image {
+            Some((_, b)) => b.clone(),
+            None => {
+                let Ok(bytes) = std::fs::read(&image_path) else { return };
+                bytes
+            }
+        };
         let mut entries = Vec::with_capacity(self.rows.len());
         let mut seen_avs: std::collections::HashSet<u16> = std::collections::HashSet::new();
         for (i, r) in self.rows.iter().enumerate() {
@@ -2140,10 +2146,15 @@ impl App {
             self.last_error = Some(e.to_string());
             return;
         }
-        self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
-        if self.last_error.is_none() {
-            log::info!("sidecar saved: {}", sc_path.display());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
+            if self.last_error.is_none() {
+                log::info!("sidecar saved: {}", sc_path.display());
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = sc_path; // no disk: the sidecar stays a desktop artifact
     }
 
     /// A row's effective cfg key: the dial code the flashed table entry
