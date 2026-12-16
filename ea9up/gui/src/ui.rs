@@ -731,6 +731,7 @@ pub(crate) fn send_cmd_with_connect(cmd: Command, cmd_tx: &Sender<Command>, msg_
     let cmd_tx = cmd_tx.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let have = WEB_DEV.with(|d| d.borrow().is_some());
+        log::info!("send_cmd_with_connect: device cached = {have}");
         if !have {
             match ea9up_core::transport_web::request_connect(VID as u32, PID as u32).await {
                 Ok(t) => WEB_DEV.with(|d| *d.borrow_mut() = Some(t)),
@@ -2025,6 +2026,8 @@ impl App {
                 self.last_error = None;
                 self.write_pass = false;
                 self.table_dirty = true;
+                log::info!("flash button clicked (web_image {})",
+                    if self.web_image.is_some() { "loaded" } else { "MISSING" });
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
                 let image = self.web_image.clone();
