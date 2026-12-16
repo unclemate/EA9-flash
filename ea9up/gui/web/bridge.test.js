@@ -4,11 +4,9 @@ const assert = require("assert");
 
 // minimal fake HID device + navigator.hid with inputreport dispatch
 function makeFakeHid() {
-  const listeners = [];
   const devices = [];
   return {
     hid: {
-      addEventListener: (_t, fn) => listeners.push(fn),
       devices,
       async getDevices() { return devices; },
       async requestDevice() {
@@ -30,8 +28,10 @@ function makeFakeHid() {
               setTimeout(() => this._emit(rep), 0);
             }
           },
+          addEventListener(_t, fn) { this._listeners.push(fn); },
+          _listeners: [],
           _emit(data) {
-            for (const fn of listeners) fn({ device: this, data });
+            for (const fn of this._listeners) fn({ device: this, data });
           },
         };
         devices.push(dev);

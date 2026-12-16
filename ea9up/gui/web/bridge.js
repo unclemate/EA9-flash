@@ -14,33 +14,40 @@ function makeBridge(hid) {
   // a fresh handle never sees the previous session's bytes (the web
   // equivalent of the desktop's empty-buffer reopen).
   const queued = new Map(); // device -> [Uint8Array]
-
+  const listening = new Set();
   let taps = 0; // first reports are logged raw to diagnose the wire format
-  hid.addEventListener("inputreport", (ev) => {
-    if (taps < 12) {
-      taps += 1;
-      const b = new Uint8Array(ev.data.buffer, ev.data.byteOffset, Math.min(ev.data.byteLength, 8));
-      console.info("[ea9up bridge] inputreport: reportId", ev.reportId,
-        "len", ev.data.byteLength, "head", Array.from(b).map((x) => x.toString(16)).join(" "));
+
+  // inputreport fires on the HIDDevice object, NOT on navigator.hid --
+  // attach per device at every open point (attach is idempotent)
+  function attach(dev) {
+    if (listening.has(dev)) return;
+    listening.add(dev);
+    dev.addEventListener("inputreport", (ev) => {
+      if (taps < 12) {
+        taps += 1;
+        const b = new Uint8Array(ev.data.buffer, ev.data.byteOffset, Math.min(ev.data.byteLength, 8));
+        console.info("[ea9up bridge] inputreport: reportId", ev.reportId,
+          "len", ev.data.byteLength, "head", Array.from(b).map((x) => x.toString(16)).join(" "));
+      }
+      // no session on this handle (closed, mid-close/reopen, or replugged):
+      // the bytes belong to a stale session -- drop them
+      if (!ev.device.opened) return;
+      if (ev.data.byteLength !== 64) return; // non-protocol collection frame
+      const u8 = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+      for (const entry of [...pending]) {
+        if (entry.dev !== ev.device) continue;
+        pending.delete(entry);
+        clearTimeout(entry.timer);
+        entry.resolve(u8);
+        return; // one report resolves exactly one recv
     }
-    // no session on this handle (closed, mid-close/reopen, or replugged):
-    // the bytes belong to a stale session -- drop them
-    if (!ev.device.opened) return;
-    if (ev.data.byteLength !== 64) return; // non-protocol collection frame
-    const u8 = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
-    for (const entry of [...pending]) {
-      if (entry.dev !== ev.device) continue;
-      pending.delete(entry);
-      clearTimeout(entry.timer);
-      entry.resolve(u8);
-      return; // one report resolves exactly one recv
-    }
-    // no waiting recv: buffer for the next one (the reply to the send we
-    // just awaited)
-    const q = queued.get(ev.device) || [];
-    if (q.length < 8) q.push(u8);
-    queued.set(ev.device, q);
-  });
+      // no waiting recv: buffer for the next one (the reply to the send
+      // we just awaited)
+      const q = queued.get(ev.device) || [];
+      if (q.length < 8) q.push(u8);
+      queued.set(ev.device, q);
+    });
+  }
 
   return {
     async connect(vid, pid) {
@@ -57,6 +64,7 @@ function makeBridge(hid) {
         const outs = (dev.collections || []).flatMap((c) => c.outputReports || []);
         const rid = outs.find((r) => r.reportId > 0)?.reportId ?? 0;
         if (!dev.opened) await dev.open();
+        attach(dev);
         const padded = new Uint8Array(64);
         padded.set(CHECK);
         try {
@@ -113,6 +121,7 @@ function makeBridge(hid) {
 
     async reopen(dev) {
       await dev.open();
+      attach(dev);
     },
 
     // after a physical replug the cached HIDDevice object is stale; pick the
@@ -124,6 +133,7 @@ function makeBridge(hid) {
       );
       if (!dev) return null;
       if (!dev.opened) await dev.open();
+      attach(dev);
       return dev;
     },
   };
