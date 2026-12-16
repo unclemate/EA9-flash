@@ -1125,8 +1125,16 @@ async fn do_write<D: Transport + 'static>(
     #[cfg(not(target_arch = "wasm32"))]
     let _ = confirmed;
     let _ = tx.send(Msg::WritePhase);
-    let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
-    std::fs::create_dir_all(&bundle_dir)?;
+    // native only: the recovery bundle lands on disk before START; the web
+    // pass holds it in memory behind the download gate instead
+    #[cfg(not(target_arch = "wasm32"))]
+    let bundle_dir = {
+        let dir = std::env::temp_dir().join("ea9up-recovery");
+        std::fs::create_dir_all(&dir)?;
+        dir
+    };
+    #[cfg(target_arch = "wasm32")]
+    let bundle_dir = std::path::PathBuf::new(); // unused by the bare path
     let expected: Vec<(u32, CfgValue)>;
     // removed journal keys are verified by absence: a blank CALR row
     // decodes to no record, so the positive record list cannot see it
