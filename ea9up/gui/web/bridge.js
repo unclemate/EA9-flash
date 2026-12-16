@@ -15,7 +15,14 @@ function makeBridge(hid) {
   // equivalent of the desktop's empty-buffer reopen).
   const queued = new Map(); // device -> [Uint8Array]
 
+  let taps = 0; // first reports are logged raw to diagnose the wire format
   hid.addEventListener("inputreport", (ev) => {
+    if (taps < 12) {
+      taps += 1;
+      const b = new Uint8Array(ev.data.buffer, ev.data.byteOffset, Math.min(ev.data.byteLength, 8));
+      console.info("[ea9up bridge] inputreport: reportId", ev.reportId,
+        "len", ev.data.byteLength, "head", Array.from(b).map((x) => x.toString(16)).join(" "));
+    }
     // no session on this handle (closed, mid-close/reopen, or replugged):
     // the bytes belong to a stale session -- drop them
     if (!ev.device.opened) return;
