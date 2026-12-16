@@ -1110,18 +1110,6 @@ async fn do_flash<D: Transport + 'static>(
         block_on(p.stream(&patched))?;
     }
     log::info!("flash: stream done, waiting for replug to verify");
-    let version = verify_after_replug(open, &|p| {
-        block_on(pipeline::verify_stream(p, &patched, &|f| {
-            let _ = tx.send(Msg::Progress(f));
-        }))
-    })
-    .await?;
-    if send_verified {
-        let _ = tx.send(Msg::VerifiedOk { version });
-    }
-    Ok(())
-}
-
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
         block_on(pipeline::verify_stream(p, &patched, &|f| {
