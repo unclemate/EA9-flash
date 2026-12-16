@@ -976,6 +976,9 @@ async fn handle_command<D: Transport + 'static>(
             }
         },
         Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes } => {
+            log::info!("flash command received (image {} bytes, manifest {})",
+                image.as_ref().map(|(_, b)| b.len()).unwrap_or(0),
+                manifest_bytes.is_some());
             let _ = tx.send(Msg::Busy);
             // patch ONCE; both passes must see the patched image or the
             // write pass would re-flash the raw file over the patches
@@ -1071,8 +1074,11 @@ async fn do_flash<D: Transport + 'static>(
     send_verified: bool,
 ) -> Result<()> {
     let mut p = open().await?;
+    log::info!("flash: handle opened");
     let installed = p.check().await?;
+    log::info!("flash: installed firmware {}.{}, dumping installed app", installed.0, installed.1);
     let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len()).await?;
+    log::info!("flash: dump done, comparing");
     let matches = installed_app.starts_with(&patched)
         && installed_app[patched.len()..]
             .iter()
@@ -1103,7 +1109,19 @@ async fn do_flash<D: Transport + 'static>(
         block_on(p.start(version))?;
         block_on(p.stream(&patched))?;
     }
-    log::info!("stream done, waiting for replug to verify");
+    log::info!("flash: stream done, waiting for replug to verify");
+    let version = verify_after_replug(open, &|p| {
+        block_on(pipeline::verify_stream(p, &patched, &|f| {
+            let _ = tx.send(Msg::Progress(f));
+        }))
+    })
+    .await?;
+    if send_verified {
+        let _ = tx.send(Msg::VerifiedOk { version });
+    }
+    Ok(())
+}
+
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
         block_on(pipeline::verify_stream(p, &patched, &|f| {
