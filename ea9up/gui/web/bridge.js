@@ -44,19 +44,28 @@ function makeBridge(hid) {
       // bootloader one answers the CHECK frame -- probe them (desktop has
       // the same race, resolved by enumeration order; here we probe)
       const CHECK = [0x95, 0x27, 0x68, 0x18, 0x02, 0x02]; // boot MAGIC + CMD_CHECK
+      console.info("[ea9up bridge] probing", devs.length, "collection(s)");
       for (const dev of devs) {
+        // the descriptor's own output/input report id (0 = unnumbered)
+        const outs = (dev.collections || []).flatMap((c) => c.outputReports || []);
+        const rid = outs.find((r) => r.reportId > 0)?.reportId ?? 0;
         if (!dev.opened) await dev.open();
         const padded = new Uint8Array(64);
         padded.set(CHECK);
         try {
-          await dev.sendReport(0, padded);
+          await dev.sendReport(rid, padded);
+          console.info("[ea9up bridge] sent CHECK (reportId", rid, ") to", dev.productName || "device");
         } catch (e) {
+          console.warn("[ea9up bridge] sendReport failed:", e && e.message || e);
+          await dev.close();
           continue; // collection may not accept output reports
         }
         const rep = await this.recv(dev, 1000);
         if (rep && rep[0] === 0x95 && rep[1] === 0x27 && rep[4] === 0x02) {
+          console.info("[ea9up bridge] probe answered -- device ready");
           return dev;
         }
+        console.warn("[ea9up bridge] probe got no CHECK reply from this collection");
         await dev.close();
       }
       return null;
