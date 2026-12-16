@@ -5,11 +5,16 @@ const assert = require("assert");
 // minimal fake HID device + navigator.hid with inputreport dispatch
 function makeFakeHid() {
   const listeners = [];
+  const devices = [];
   return {
     hid: {
       addEventListener: (_t, fn) => listeners.push(fn),
+      devices,
+      async getDevices() { return devices; },
       async requestDevice() {
         const dev = {
+          vendorId: 0x0483,
+          productId: 0x575a,
           opened: false,
           async open() { this.opened = true; },
           async close() { this.opened = false; },
@@ -18,6 +23,7 @@ function makeFakeHid() {
             for (const fn of listeners) fn({ device: this, data });
           },
         };
+        devices.push(dev);
         return [dev];
       },
     },
@@ -60,6 +66,17 @@ const { makeBridge } = require("./bridge.js");
   await B.send(dev, new Uint8Array([1, 2, 3]));
   assert.strictEqual(dev.lastSent.length, 64, "send zero-pads to 64");
   assert.deepStrictEqual(dev.lastSent.slice(0, 3), [1, 2, 3]);
+
+  // 7. reacquire finds the authorized device after a simulated replug
+  // (fresh HIDDevice object with the same ids, not opened yet)
+  const stale = dev;
+  const replugged = { ...dev, opened: false };
+  fake.hid.devices.length = 0;
+  fake.hid.devices.push(replugged);
+  const again = await B.reacquire(0x0483, 0x575a);
+  assert.strictEqual(again, replugged, "reacquire returns the authorized device");
+  assert(again.opened, "reacquire opens it");
+  assert.notStrictEqual(again, stale);
 
   console.log("bridge tests: all passed");
 })().catch((e) => { console.error(e); process.exit(1); });

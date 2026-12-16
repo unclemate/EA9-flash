@@ -57,7 +57,10 @@ fn pick_file(_filter: &str, _exts: &[&str]) -> Option<PathBuf> {
 use rust_i18n::t;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
+use ea9up_core::transport::Transport;
 
 const STOPS: [&str; 27] = [
     "f/1.4", "f/1.6", "f/1.8", "f/2.0", "f/2.2", "f/2.5", "f/2.8", "f/3.2",
@@ -219,6 +222,8 @@ fn visuals(dark: bool) -> egui::Visuals {
 
 pub struct App {
     rx: mpsc::Receiver<Msg>,
+    /// a Msg sender for the wasm connect-first wrapper (worker has its own)
+    msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
     phase: Phase,
     version: Option<(u8, u8, u8)>,
@@ -299,13 +304,14 @@ impl App {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
-        std::thread::spawn(move || worker(cmd_rx, worker_tx));
+        spawn_worker(cmd_rx, worker_tx);
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
         let app = App {
             rx,
+            msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
             version: None,
@@ -549,127 +555,234 @@ impl App {
     }
 }
 
-fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
-    let open = || -> Result<BootProto<transport_hid::HidTransport>> {
-        Ok(BootProto::new(transport_hid::open(VID, PID)?))
+/// Shared async worker: both backends drive the same command handling.
+/// `open` yields a fresh protocol handle per call -- on the desktop a new
+/// hidapi open, on the web a fresh_handle() (close+reopen, stale reports
+/// dropped by the bridge) of the once-authorized device.
+pub(crate) type OpenFut<D> = Pin<Box<dyn Future<Output = Result<BootProto<D>>>>>;
+pub(crate) type OpenFn<D> = dyn Fn() -> OpenFut<D> + 'static;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
+    let open = || -> OpenFut<transport_hid::HidTransport> {
+        Box::pin(async { Ok(BootProto::new(transport_hid::open(VID, PID)?)) })
     };
+    std::thread::spawn(move || block_on(worker(cmd_rx, tx, &open)));
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// the once-authorized WebHID device; the worker never prompts -- the
+    /// connect happens in a UI gesture (send_cmd_with_connect)
+    static WEB_DEV: std::cell::RefCell<Option<ea9up_core::transport_web::WebHidTransport>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
+    let open = || -> OpenFut<ea9up_core::transport_web::WebHidTransport> {
+        Box::pin(async {
+            let mut t = WEB_DEV
+                .with(|d| d.borrow().as_ref().map(|t| t.clone()))
+                .ok_or(Error::NoDevice)?;
+            if t.fresh_handle().await.is_err() {
+                // a physical replug: the cached HIDDevice object is stale,
+                // pick the (still authorized) device back up -- no prompt
+                t = ea9up_core::transport_web::reacquire(VID as u32, PID as u32).await?;
+                WEB_DEV.with(|d| *d.borrow_mut() = Some(t.clone()));
+            }
+            Ok(BootProto::new(t))
+        })
+    };
+    wasm_bindgen_futures::spawn_local(async move { worker(cmd_rx, tx, &open).await });
+}
+
+/// wasm only: run a connect (requestDevice, needs the click's transient
+/// activation) before queuing the command; the worker itself never prompts.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn send_cmd_with_connect(cmd: Command, cmd_tx: &Sender<Command>, msg_tx: &Sender<Msg>) {
+    let msg_tx = msg_tx.clone();
+    let cmd_tx = cmd_tx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let have = WEB_DEV.with(|d| d.borrow().is_some());
+        if !have {
+            match ea9up_core::transport_web::request_connect(VID as u32, PID as u32).await {
+                Ok(t) => WEB_DEV.with(|d| *d.borrow_mut() = Some(t)),
+                Err(Error::NoDevice) => {
+                    let _ = msg_tx.send(Msg::NoDevice);
+                    return;
+                }
+                Err(e) => {
+                    let _ = msg_tx.send(Msg::Failed(e.to_string()));
+                    return;
+                }
+            }
+        }
+        let _ = cmd_tx.send(cmd);
+    });
+}
+
+async fn sleep_ms(ms: u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let p = js_sys::Promise::new(&mut |res: js_sys::Function, _rej: js_sys::Function| {
+            web_sys::window()
+                .expect("no window")
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    &res,
+                    ms as i32,
+                )
+                .expect("setTimeout failed");
+        });
+        wasm_bindgen_futures::JsFuture::from(p).await.ok();
+    }
+}
+
+async fn worker<D: Transport + 'static>(
+    cmd_rx: mpsc::Receiver<Command>,
+    tx: Sender<Msg>,
+    open: &OpenFn<D>,
+) {
+    loop {
+        // recv() would block the JS thread forever on wasm; poll + sleep
+        // keeps one code path for both backends
+        let cmd = match cmd_rx.try_recv() {
+            Ok(c) => c,
+            Err(mpsc::TryRecvError::Empty) => {
+                sleep_ms(50).await;
+                continue;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => break,
+        };
+        // a panicked worker sends no Msg and the UI hangs on its phase label
+        // forever -- convert panics into a visible failure (native only;
+        // the wasm task just dies to the console)
+        #[cfg(not(target_arch = "wasm32"))]
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on(handle_command(cmd, &tx, open))
+        }));
+        #[cfg(target_arch = "wasm32")]
+        let _outcome = handle_command(cmd, &tx, open).await;
+        #[cfg(not(target_arch = "wasm32"))]
+        if outcome.is_err() {
+            log::error!("worker panicked while handling a command");
+            let _ = tx.send(Msg::Failed("internal error (worker panicked) -- see ea9up.log".to_string()));
+        }
+    }
+}
+
+async fn handle_command<D: Transport + 'static>(cmd: Command, tx: &Sender<Msg>, open: &OpenFn<D>) {
     let report = |tx: &Sender<Msg>, e: &Error| {
         let _ = tx.send(Msg::Failed(e.to_string()));
     };
-    for cmd in cmd_rx {
-        // a panicked worker sends no Msg and the UI hangs on its phase label
-        // forever -- convert panics into a visible failure
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match cmd {
-            Command::Ping => match open() {
-                Err(Error::NoDevice) => {
-                    let _ = tx.send(Msg::NoDevice);
-                }
-                Err(Error::MultipleDevices(_)) => {
-                    let _ = tx.send(Msg::MultipleDevices);
-                }
-                Err(e) => report(&tx, &e),
-                Ok(mut p) => {
-                    // a dead/half-unplugged device keeps the handle open but
-                    // never replies -- the default 5 s timeout would stall
-                    // each poll that long, so ping with 1 s and treat any
-                    // no-answer as gone
-                    p.set_timeout(1000);
-                    match block_on(p.check()) {
-                        Ok(version) => {
-                            let _ = tx.send(Msg::Connected { version, reading: false });
-                        }
-                        Err(_) => {
-                            let _ = tx.send(Msg::NoDevice);
-                        }
+    match cmd {
+        Command::Ping => match open().await {
+            Err(Error::NoDevice) => {
+                let _ = tx.send(Msg::NoDevice);
+            }
+            Err(Error::MultipleDevices(_)) => {
+                let _ = tx.send(Msg::MultipleDevices);
+            }
+            Err(e) => report(tx, &e),
+            Ok(mut p) => {
+                // a dead/half-unplugged device keeps the handle open but
+                // never replies -- the default 5 s timeout would stall
+                // each poll that long, so ping with 1 s and treat any
+                // no-answer as gone
+                p.set_timeout(1000);
+                match p.check().await {
+                    Ok(version) => {
+                        let _ = tx.send(Msg::Connected { version, reading: false });
+                    }
+                    Err(_) => {
+                        let _ = tx.send(Msg::NoDevice);
                     }
                 }
-            },
-            Command::Rescan { table } => match open() {
-                Err(Error::NoDevice) => {
-                    let _ = tx.send(Msg::NoDevice);
-                }
-                Err(Error::MultipleDevices(_)) => {
-                    let _ = tx.send(Msg::MultipleDevices);
-                }
-                Err(e) => report(&tx, &e),
-                // version + cfg only: the app-image dump read_device does
-                // costs ~25 s over HID, which would stall every auto-poll
-                Ok(mut p) => {
-                    let cfg_of = |p: &mut BootProto<transport_hid::HidTransport>| -> Result<[u8; 4096]> {
-                        let mut cfg = [0xFF; 4096];
-                        cfg.copy_from_slice(&block_on(p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize))?);
-                        Ok(cfg)
-                    };
-                    let version = match block_on(p.check()) {
-                        Ok(v) => v,
-                        // just-replugged device can drop USB once more; the
-                        // next auto-poll rescans -- never show it as an error
-                        Err(e) if hid_disconnect(&e) => {
-                            let _ = tx.send(Msg::NoDevice);
-                            return;
-                        }
-                        Err(e) => {
-                            report(&tx, &e);
-                            return;
-                        }
-                    };
-                    if version == (0, 0, 0) {
+            }
+        },
+        Command::Rescan { table } => match open().await {
+            Err(Error::NoDevice) => {
+                let _ = tx.send(Msg::NoDevice);
+            }
+            Err(Error::MultipleDevices(_)) => {
+                let _ = tx.send(Msg::MultipleDevices);
+            }
+            Err(e) => report(tx, &e),
+            // version + cfg only: the app-image dump read_device does
+            // costs ~25 s over HID, which would stall every auto-poll
+            Ok(mut p) => {
+                let version = match p.check().await {
+                    Ok(v) => v,
+                    // just-replugged device can drop USB once more; the
+                    // next auto-poll rescans -- never show it as an error
+                    Err(e) if hid_disconnect(&e) => {
                         let _ = tx.send(Msg::NoDevice);
                         return;
                     }
-                    // phase 1: connected -- tell the UI before the slow reads
-                    let _ = tx.send(Msg::Connected { version, reading: true });
-                    let _ = tx.send(Msg::ReadProgress(0.05));
-                    // the slot table comes from the local image's locate()
-                    // when available; otherwise scan the flash window
-                    // structurally (short chunked reads only)
-                    let slot_focals = match table {
-                        TableHint::Addr(addr) => {
-                            let _ = tx.send(Msg::ReadProgress(0.1));
-                            match block_on(p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27)) {
-                                Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
-                                    Ok(sf) => Some(sf),
-                                    Err(e) => {
-                                        log::warn!("lens table read implausible, ignored: {e}");
-                                        None
-                                    }
-                                },
-                                Err(e) => {
-                                    log::warn!("lens table dump failed, ignored: {e}");
-                                    None
-                                }
-                            }
-                        }
-                        TableHint::Scan => {
-                            let mut win = Vec::new();
-                            for k in 0..4u32 {
-                                match block_on(p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384)) {
-                                    Ok(c) => {
-                                        win.extend_from_slice(&c);
-                                        let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
-                                    }
-                                    Err(e) => {
-                                        log::warn!("table scan chunk {k} failed: {e}");
-                                        break;
-                                    }
-                                }
-                            }
-                            match ea9up_core::lens_table::scan(&win) {
+                    Err(e) => {
+                        report(tx, &e);
+                        return;
+                    }
+                };
+                if version == (0, 0, 0) {
+                    let _ = tx.send(Msg::NoDevice);
+                    return;
+                }
+                // phase 1: connected -- tell the UI before the slow reads
+                let _ = tx.send(Msg::Connected { version, reading: true });
+                let _ = tx.send(Msg::ReadProgress(0.05));
+                // the slot table comes from the local image's locate()
+                // when available; otherwise scan the flash window
+                // structurally (short chunked reads only)
+                let slot_focals = match table {
+                    TableHint::Addr(addr) => {
+                        let _ = tx.send(Msg::ReadProgress(0.1));
+                        match p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27).await {
+                            Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
                                 Ok(sf) => Some(sf),
                                 Err(e) => {
-                                    log::warn!("lens table scan failed: {e}");
+                                    log::warn!("lens table read implausible, ignored: {e}");
                                     None
+                                }
+                            },
+                            Err(e) => {
+                                log::warn!("lens table dump failed, ignored: {e}");
+                                None
+                            }
+                        }
+                    }
+                    TableHint::Scan => {
+                        let mut win = Vec::new();
+                        for k in 0..4u32 {
+                            match p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384).await {
+                                Ok(c) => {
+                                    win.extend_from_slice(&c);
+                                    let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
+                                }
+                                Err(e) => {
+                                    log::warn!("table scan chunk {k} failed: {e}");
+                                    break;
                                 }
                             }
                         }
-                        TableHint::Skip => None,
-                    };
-                    match cfg_of(&mut p)
-                        .and_then(|cfg| {
-                            let _ = tx.send(Msg::ReadProgress(0.95));
-                            Ok((version, cfg))
-                        })
-                    {
+                        match ea9up_core::lens_table::scan(&win) {
+                            Ok(sf) => Some(sf),
+                            Err(e) => {
+                                log::warn!("lens table scan failed: {e}");
+                                None
+                            }
+                        }
+                    }
+                    TableHint::Skip => None,
+                };
+                let _ = tx.send(Msg::ReadProgress(0.95));
+                match dump_cfg_region(&mut p).await
+                    .map(|cfg| (version, cfg))
+                {
                     Ok((version, cfg)) => {
                         let names = ea9up_core::cfg::decode_names(&cfg);
                         let scales = ea9up_core::cfg::decode_scales(&cfg);
@@ -720,41 +833,41 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     Err(e) if hid_disconnect(&e) => {
                         let _ = tx.send(Msg::NoDevice);
                     }
-                    Err(e) => report(&tx, &e),
-                    }
+                    Err(e) => report(tx, &e),
                 }
-            },
-            Command::FlashAndWrite { path, manifest, changes } => {
-                let _ = tx.send(Msg::Busy);
-                // patch ONCE; both passes must see the patched image or the
-                // write pass would re-flash the raw file over the patches
-                match patched_image(&path) {
-                    Err(e) => report(&tx, &e),
-                    Ok(patched) => {
-                        if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), &tx, &open, false) {
-                            report(&tx, &e);
-                            return;
-                        }
-                        // the freshly flashed image is the installed one
-                        // now, so the write pass matches; nothing to write
-                        // -> one pass only
-                        if !changes.is_empty() {
-                            if let Err(e) = do_write(&patched, changes, &tx, &open) {
-                                report(&tx, &e);
-                            }
+            }
+        },
+        Command::FlashAndWrite { path, manifest, changes } => {
+            let _ = tx.send(Msg::Busy);
+            // patch ONCE; both passes must see the patched image or the
+            // write pass would re-flash the raw file over the patches
+            match patched_image(&path) {
+                Err(e) => report(tx, &e),
+                Ok(patched) => {
+                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), tx, open, false).await {
+                        report(tx, &e);
+                        return;
+                    }
+                    // the freshly flashed image is the installed one
+                    // now, so the write pass matches; nothing to write
+                    // -> one pass only
+                    if !changes.is_empty() {
+                        if let Err(e) = do_write(&patched, changes, tx, open).await {
+                            report(tx, &e);
                         }
                     }
                 }
             }
-        }));
-        if outcome.is_err() {
-            log::error!("worker panicked while handling a command");
-            let _ = tx.send(Msg::Failed("internal error (worker panicked) -- see ea9up.log".to_string()));
         }
     }
 }
 
-type OpenFn = dyn Fn() -> Result<BootProto<transport_hid::HidTransport>> + Send + Sync;
+async fn dump_cfg_region<D: Transport>(p: &mut BootProto<D>) -> Result<[u8; 4096]> {
+    let mut cfg = [0xFF; 4096];
+    cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize).await?);
+    Ok(cfg)
+}
+
 
 /// The image as it must reach the flash: sidecar names/focals/dial stops
 /// applied in place.  hash and locate() run on the RAW image -- a patched
@@ -793,17 +906,17 @@ fn table_addr(image_path: &std::path::Path) -> Option<u32> {
     Some(ea9up_core::consts::APP_BASE + off as u32)
 }
 
-fn do_flash(
+async fn do_flash<D: Transport + 'static>(
     patched: &[u8],
     raw_path: &std::path::Path,
     manifest_path: Option<&std::path::Path>,
     tx: &Sender<Msg>,
-    open: &OpenFn,
+    open: &OpenFn<D>,
     send_verified: bool,
 ) -> Result<()> {
-    let mut p = open()?;
-    let installed = block_on(p.check())?;
-    let installed_app = block_on(p.dump(ea9up_core::consts::APP_BASE, patched.len()))?;
+    let mut p = open().await?;
+    let installed = p.check().await?;
+    let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len()).await?;
     let matches = installed_app.starts_with(&patched)
         && installed_app[patched.len()..]
             .iter()
@@ -817,44 +930,33 @@ fn do_flash(
         None => None,
     };
     let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, matches)?;
-    let (ptx, prx) = mpsc::channel();
-    p.set_progress(Some(Box::new(move |f| {
-        let _ = ptx.send(f);
-    })));
-    let progress_tx = tx.clone();
-    let pump = std::thread::spawn(move || {
-        while let Ok(f) = prx.recv() {
+    {
+        let progress_tx = tx.clone();
+        p.set_progress(Some(Box::new(move |f| {
             let _ = progress_tx.send(Msg::Progress(f));
-        }
-    });
-    let res = || -> Result<()> {
+        })));
         block_on(p.start(version))?;
         block_on(p.stream(&patched))?;
-        Ok(())
-    }();
-    // join the pump BEFORE any further Msg: a late Progress arriving after
-    // FlashDone/Failed would flip the UI's phase back to Working
-    drop(p);
-    pump.join().ok();
-    res?;
+    }
     log::info!("stream done, waiting for replug to verify");
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
         block_on(pipeline::verify_stream(p, &patched, &|f| {
             let _ = tx.send(Msg::Progress(f));
         }))
-    })?;
+    })
+    .await?;
     if send_verified {
         let _ = tx.send(Msg::VerifiedOk { version });
     }
     Ok(())
 }
 
-fn do_write(
+async fn do_write<D: Transport + 'static>(
     app: &[u8],
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
-    open: &OpenFn,
+    open: &OpenFn<D>,
 ) -> Result<()> {
     let _ = tx.send(Msg::WritePhase);
     let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
@@ -862,25 +964,24 @@ fn do_write(
     let expected: Vec<(u32, CfgValue)>;
     // removed journal keys are verified by absence: a blank CALR row
     // decodes to no record, so the positive record list cannot see it
-    let absent: Vec<u16>;    {
-        let mut p = open()?;
+    let absent: Vec<u16>;
+    {
+        let mut p = open().await?;
         // Safe read: the big app-region dump of read_device wedges the
         // device into fabricated-reply mode; version from CHECK, cfg from a
         // short dump, app assumed = the image just flashed (the GUI write
         // always follows do_flash of this same image)
-        let version = block_on(p.check())?;
+        let version = p.check().await?;
         let st = pipeline::DeviceState {
             version,
             app: padded(app),
-            cfg: block_on(pipeline::dump_cfg(&mut p))?,
+            cfg: pipeline::dump_cfg(&mut p).await?,
         };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
         expected = ea9up_core::cfg::decode_region(&new_cfg)
             .into_iter()
             .map(|(t, v, _)| (t, v))
             .collect();
-        // removed journal keys are verified by absence: a blank CALR row
-        // decodes to no record, so the positive record list cannot see it
         absent = changes
             .iter()
             .filter_map(|c| match c {
@@ -892,30 +993,22 @@ fn do_write(
         // any READ on the handle before START desyncs the stream and
         // garbage lands in flash (observed 2026-12-10)
         drop(p);
-        let mut p = open()?;
-        // stream progress: same pump pattern as the flash pass
-        let (ptx, prx) = mpsc::channel();
-        p.set_progress(Some(Box::new(move |f| {
-            let _ = ptx.send(f);
-        })));
-        let progress_tx = tx.clone();
-        let pump = std::thread::spawn(move || {
-            while let Ok(f) = prx.recv() {
+        let mut p = open().await?;
+        {
+            let progress_tx = tx.clone();
+            p.set_progress(Some(Box::new(move |f| {
                 let _ = progress_tx.send(Msg::Progress(f));
-            }
-        });
-        let res = block_on(pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir));
-        // join the pump BEFORE any further Msg (see do_flash)
-        drop(p);
-        pump.join().ok();
-        res?;
+            })));
+            block_on(pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir))?;
+        }
     }
     let _ = tx.send(Msg::ReplugWait);
     let version = verify_after_replug(open, &|p| {
         block_on(pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
             let _ = tx.send(Msg::Progress(f));
         }))
-    })?;
+    })
+    .await?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
 }
@@ -923,11 +1016,11 @@ fn do_write(
 /// After replug the adapter may enumerate before its app firmware is ready
 /// to answer (slowest on Windows); one failed verify then is not a bad
 /// flash.  Retry Timeouts, reopening each time to resync the reply stream.
-fn verify_after_replug(
-    open: &OpenFn,
-    verify: &dyn Fn(&mut BootProto<transport_hid::HidTransport>) -> Result<()>,
+async fn verify_after_replug<D: Transport + 'static>(
+    open: &OpenFn<D>,
+    verify: &dyn Fn(&mut BootProto<D>) -> Result<()>,
 ) -> Result<(u8, u8, u8)> {
-    let mut p = wait_replug(open)?;
+    let mut p = wait_replug(open).await?;
     let mut last = Error::Timeout;
     for i in 0..5 {
         match verify(&mut p).and_then(|_| block_on(p.check())) {
@@ -938,36 +1031,36 @@ fn verify_after_replug(
             }
             Err(e) => return Err(e),
         }
-        std::thread::sleep(Duration::from_secs(2));
-        if let Ok(np) = open() {
+        sleep_ms(2000).await;
+        if let Ok(np) = open().await {
             p = np;
         }
     }
     Err(last)
 }
 
-fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> {
+async fn wait_replug<D: Transport + 'static>(open: &OpenFn<D>) -> Result<BootProto<D>> {
     // require the device to vanish first: an open that succeeds right away
     // may still be the boot transient whose reads are garbage
     let mut disconnected = false;
     for _ in 0..240 {
-        match open() {
+        match open().await {
             Ok(p) if disconnected => {
                 log::info!("replug: device is back");
-                std::thread::sleep(transport_hid::replug_settle());
+                sleep_ms(transport_hid::replug_settle().as_millis() as u64).await;
                 return Ok(p);
             }
-            Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+            Ok(_) => sleep_ms(1000).await,
             Err(Error::NoDevice) => {
                 if !disconnected {
                     log::info!("replug: waiting for the device to come back");
                 }
                 disconnected = true;
-                std::thread::sleep(Duration::from_secs(1));
+                sleep_ms(1000).await;
             }
             // during enumeration the node is briefly root-owned before the
             // udev rule applies -- wait for the rule, don't fail the flash
-            Err(Error::Permission) => std::thread::sleep(Duration::from_secs(1)),
+            Err(Error::Permission) => sleep_ms(1000).await,
             Err(e) => return Err(e),
         }
     }
@@ -1173,7 +1266,11 @@ impl App {
                         .clicked()
                         .then(|| {
                             log::info!("rescan requested");
-                            self.cmd_tx.send(Command::Rescan { table: self.table_hint() }).ok()
+                            let cmd = Command::Rescan { table: self.table_hint() };
+                            #[cfg(target_arch = "wasm32")]
+                            send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+                            #[cfg(not(target_arch = "wasm32"))]
+                            self.cmd_tx.send(cmd).ok();
                         });
                 });
             });
@@ -1693,9 +1790,11 @@ impl App {
                 self.table_dirty = true;
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
-                self.cmd_tx
-                    .send(Command::FlashAndWrite { path, manifest, changes })
-                    .ok();
+                let cmd = Command::FlashAndWrite { path, manifest, changes };
+                #[cfg(target_arch = "wasm32")]
+                send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.cmd_tx.send(cmd).ok();
                 ctx.request_repaint();
             }
         }

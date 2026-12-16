@@ -63,6 +63,18 @@ function makeBridge(hid) {
     async reopen(dev) {
       await dev.open();
     },
+
+    // after a physical replug the cached HIDDevice object is stale; pick the
+    // (already authorized) device back up from getDevices -- no prompt
+    async reacquire(vid, pid) {
+      const devs = await hid.getDevices();
+      const dev = devs.find(
+        (d) => d.vendorId === vid && d.productId === pid
+      );
+      if (!dev) return null;
+      if (!dev.opened) await dev.open();
+      return dev;
+    },
   };
 }
 

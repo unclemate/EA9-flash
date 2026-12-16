@@ -22,6 +22,8 @@ extern "C" {
     fn close(this: &Bridge, dev: &JsValue) -> js_sys::Promise;
     #[wasm_bindgen(method, js_name = reopen)]
     fn reopen(this: &Bridge, dev: &JsValue) -> js_sys::Promise;
+    #[wasm_bindgen(method, js_name = reacquire)]
+    fn reacquire(this: &Bridge, vid: u32, pid: u32) -> js_sys::Promise;
 }
 
 fn bridge() -> Bridge {
@@ -49,6 +51,25 @@ pub struct WebHidTransport {
 pub async fn request_connect(vid: u32, pid: u32) -> Result<WebHidTransport> {
     let b = bridge();
     let dev = JsFuture::from(b.connect(vid, pid)).await.map_err(|e| js_err(e, "connect"))?;
+    if dev.is_null() || dev.is_undefined() {
+        return Err(Error::NoDevice);
+    }
+    Ok(WebHidTransport { b, dev })
+}
+
+/// The device handle is a JS reference -- cloning shares it (cheap); the
+/// slot in the GUI's thread-local stays the authoritative copy.
+impl Clone for WebHidTransport {
+    fn clone(&self) -> Self {
+        WebHidTransport { b: bridge(), dev: self.dev.clone() }
+    }
+}
+
+/// After a physical replug: pick the already-authorized device back up
+/// from `getDevices()` (no prompt); null = it has not come back yet.
+pub async fn reacquire(vid: u32, pid: u32) -> Result<WebHidTransport> {
+    let b = bridge();
+    let dev = JsFuture::from(b.reacquire(vid, pid)).await.map_err(|e| js_err(e, "reacquire"))?;
     if dev.is_null() || dev.is_undefined() {
         return Err(Error::NoDevice);
     }
