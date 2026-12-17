@@ -50,10 +50,7 @@ function makeBridge(hid) {
   }
 
   return {
-    async connect(vid, pid) {
-      const devs = await hid.requestDevice({
-        filters: [{ vendorId: vid, productId: pid }],
-      });
+    async probe(devs) {
       // one physical device can expose several HID collections; only the
       // bootloader one answers the CHECK frame -- probe them (desktop has
       // the same race, resolved by enumeration order; here we probe)
@@ -86,11 +83,43 @@ function makeBridge(hid) {
       return null;
     },
 
+    async connect(vid, pid) {
+      // A previously authorized device is already visible via getDevices():
+      // reuse it without triggering the browser's native chooser dialog.
+      // The chooser only appears on first pairing (or after permission is
+      // revoked), and that native permission UI cannot be styled by the page.
+      const granted = (await hid.getDevices()).filter(
+        (d) => d.vendorId === vid && d.productId === pid
+      );
+      if (granted.length > 0) {
+        console.info("[ea9up bridge] trying", granted.length, "already-authorized device(s)");
+        const dev = await this.probe(granted);
+        if (dev) return dev;
+      }
+      const devs = await hid.requestDevice({
+        filters: [{ vendorId: vid, productId: pid }],
+      });
+      return await this.probe(devs);
+    },
+
     async send(dev, bytes) {
       const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       const padded = new Uint8Array(64);
       padded.set(u8.subarray(0, 64));
-      await dev.sendReport(0, padded);
+      // WebHID sendReport has no timeout: a wedged device that stops
+      // draining OUT reports leaves the promise pending forever (UI hang).
+      // Cap it so the protocol fails with a visible error instead.
+      let timer;
+      try {
+        await Promise.race([
+          dev.sendReport(0, padded).finally(() => clearTimeout(timer)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("sendReport timeout")), 5000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     },
 
     recv(dev, timeoutMs) {

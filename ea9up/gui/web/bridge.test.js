@@ -8,8 +8,10 @@ function makeFakeHid() {
   return {
     hid: {
       devices,
+      requestDeviceCalls: 0,
       async getDevices() { return devices; },
       async requestDevice() {
+        this.requestDeviceCalls += 1;
         const dev = {
           vendorId: 0x0483,
           productId: 0x575a,
@@ -49,6 +51,12 @@ const { makeBridge } = require("./bridge.js");
   const B = makeBridge(fake.hid);
   const dev = await B.connect(0x0483, 0x575a);
   assert(dev.opened, "device opened on connect");
+  assert.strictEqual(fake.hid.requestDeviceCalls, 1, "first connect opens the chooser");
+
+  // 1b. a second connect reuses the authorized device (no chooser popup)
+  const devAgain = await B.connect(0x0483, 0x575a);
+  assert.strictEqual(devAgain, dev, "second connect reuses the authorized device");
+  assert.strictEqual(fake.hid.requestDeviceCalls, 1, "already-authorized connect skips requestDevice");
 
   // 2. recv times out -> null
   const t0 = await B.recv(dev, 10);

@@ -3,6 +3,7 @@
 //! moment a write starts until verification finishes.
 
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
 use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
@@ -12,17 +13,6 @@ use ea9up_core::lens_db;
 use ea9up_core::lens_table::{self, FOCALS};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = window, js_name = ea9upBridge)]
-    fn bridge_download(name: &str, bytes: &[u8]);
-}
-
-// native never reaches the gate (recovery_pending stays None); a stub
-// keeps the shared render method compiling
-#[cfg(not(target_arch = "wasm32"))]
-fn bridge_download(_name: &str, _bytes: &[u8]) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 use ea9up_core::transport_hid;
@@ -55,28 +45,141 @@ pub(crate) mod transport_hid {
     }
 }
 
-/// File picker: native rfd; wasm wires AsyncFileDialog in the web-file task
-/// (until then it picks nothing, keeping the page compileable).
+/// File picker: native rfd.
 #[cfg(not(target_arch = "wasm32"))]
 fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter(filter, exts).pick_file()
 }
 
-/// wasm: open the file dialog in the click's task and drop (name, bytes)
-/// into `slot`; the UI drains it once per frame
 #[cfg(target_arch = "wasm32")]
-fn pick_file_into(
-    filter: &'static str,
-    exts: &'static [&'static str],
-    slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
-) {
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Some(handle) = rfd::AsyncFileDialog::new().add_filter(filter, exts).pick_file().await {
-            let name = handle.file_name();
-            let bytes = handle.read().await;
-            *slot.borrow_mut() = Some((name, bytes));
-        }
-    });
+const FIRMWARE_BASE: &str = "firmware";
+
+/// One selectable firmware from the same-origin index at `firmware/index.json`.
+/// `image` / `manifest` are file names relative to `FIRMWARE_BASE` (or
+/// absolute / full URLs).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+struct FirmwareEntry {
+    label: String,
+    image: String,
+    manifest: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn firmware_url(file: &str) -> String {
+    if file.starts_with("http://") || file.starts_with("https://") || file.starts_with('/') {
+        file.to_string()
+    } else {
+        format!("{FIRMWARE_BASE}/{file}")
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn derive_manifest(image: &str) -> String {
+    if let Some(base) = image.strip_suffix("-release.bin") {
+        return format!("{base}-manifest.json");
+    }
+    let stem = image.rsplit_once('.').map(|(s, _)| s).unwrap_or(image);
+    format!("{stem}-manifest.json")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("firmware/index.json: {e}"))?;
+    let arr = match &v {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(o) => o
+            .get("firmwares")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "firmware/index.json: missing \"firmwares\" array".to_string())?,
+        _ => return Err("firmware/index.json: expected an array or object".into()),
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let entry = match item {
+            serde_json::Value::String(s) => FirmwareEntry {
+                label: s.clone(),
+                image: s.clone(),
+                manifest: derive_manifest(s),
+            },
+            serde_json::Value::Object(o) => {
+                let image = o
+                    .get("image")
+                    .or_else(|| o.get("file"))
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| "firmware/index.json: entry missing \"image\"".to_string())?
+                    .to_string();
+                let manifest = o
+                    .get("manifest")
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| derive_manifest(&image));
+                let label = o
+                    .get("name")
+                    .or_else(|| o.get("label"))
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| image.clone());
+                FirmwareEntry { label, image, manifest }
+            }
+            _ => return Err("firmware/index.json: entry must be a string or object".into()),
+        };
+        out.push(entry);
+    }
+    if out.is_empty() {
+        return Err("firmware/index.json: no firmwares listed".into());
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_response(url: &str) -> std::result::Result<web_sys::Response, String> {
+    use wasm_bindgen::JsCast;
+    let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| format!("{url}: {e:?}"))?;
+    let resp: web_sys::Response = resp
+        .dyn_into()
+        .map_err(|_| format!("{url}: response is not a Response"))?;
+    if !resp.ok() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    Ok(resp)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_text(url: &str) -> std::result::Result<String, String> {
+    let resp = fetch_response(url).await?;
+    let val = wasm_bindgen_futures::JsFuture::from(
+        resp.text().map_err(|e| format!("{url}: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("{url}: {e:?}"))?;
+    val.as_string().ok_or_else(|| format!("{url}: body is not text"))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
+    let resp = fetch_response(url).await?;
+    let buf = wasm_bindgen_futures::JsFuture::from(
+        resp.array_buffer().map_err(|e| format!("{url}: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("{url}: {e:?}"))?;
+    let arr = js_sys::Uint8Array::new(&buf);
+    let mut out = vec![0u8; arr.length() as usize];
+    arr.copy_to(&mut out);
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_firmware_index() -> std::result::Result<Vec<FirmwareEntry>, String> {
+    let url = format!("{FIRMWARE_BASE}/index.json");
+    let text = fetch_text(&url).await?;
+    log::info!("firmware index fetched from {url}");
+    parse_firmware_index(&text)
 }
 use rust_i18n::t;
 use std::path::PathBuf;
@@ -108,12 +211,52 @@ fn stop_label(av: u16) -> String {
     String::new()
 }
 
+/// Exit-pupil values live in the firmware in tenths of a millimetre
+/// (200..=4095). The UI shows and accepts millimetres; these two helpers
+/// are the single conversion boundary.
+fn format_xpd_mm(raw: u16) -> String {
+    format!("{}.{}", raw / 10, raw % 10)
+}
+
+fn parse_xpd_mm(input: &str) -> Option<u16> {
+    let s = input.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (s, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    if !int_part.chars().all(|c| c.is_ascii_digit())
+        || !frac_part.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let int = if int_part.is_empty() {
+        0
+    } else {
+        int_part.parse::<u32>().ok()?
+    };
+    let frac_trimmed = frac_part.trim_end_matches('0');
+    if frac_trimmed.len() > 1 {
+        return None; // only 0.1 mm steps exist in the firmware
+    }
+    let frac = if frac_trimmed.is_empty() {
+        0
+    } else {
+        frac_trimmed.parse::<u32>().ok()?
+    };
+    let raw = int.checked_mul(10)?.checked_add(frac)?;
+    if !(200..=4095).contains(&raw) {
+        return None;
+    }
+    Some(raw as u16)
+}
+
 pub enum Command {
     /// Presence check while connected: version only, no cfg dump -- must
     /// not clobber a table the user is editing.
     Ping,
-    /// web: the user saved the offered recovery bundle -- resume the write
-    ConfirmRecovery,
     /// Full rescan: version + cfg, plus the slot table per `TableHint`.
     Rescan { table: TableHint },
     /// Flash the image, then write the table's names/exit pupils to the
@@ -144,10 +287,6 @@ pub enum Msg {
     /// connect-phase read progress (0..1): check -> table -> cfg
     ReadProgress(f32),
     ReplugWait,
-    /// web: the recovery bundle is built and offered as a download; the
-    /// write pass pauses until the user confirms the save
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    RecoveryBundle(Vec<u8>),
     /// the write-params pass started -- its progress/replug texts differ
     WritePhase,
     FlashDone,
@@ -264,13 +403,20 @@ pub struct App {
     web_image: Option<(String, Vec<u8>)>,
     web_manifest_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
     web_manifest: Option<(String, Vec<u8>)>,
-    /// web: pending recovery bundle awaiting "saved" confirmation
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    recovery_pending: Option<Vec<u8>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    recovery_saved: bool,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    recovery_confirmed: Confirm,
+    #[cfg(target_arch = "wasm32")]
+    firmware_list_slot: std::rc::Rc<
+        std::cell::RefCell<Option<std::result::Result<Vec<FirmwareEntry>, String>>>,
+    >,
+    #[cfg(target_arch = "wasm32")]
+    firmware_load_slot: std::rc::Rc<std::cell::RefCell<Option<std::result::Result<(), String>>>>,
+    #[cfg(target_arch = "wasm32")]
+    firmware_entries: Vec<FirmwareEntry>,
+    #[cfg(target_arch = "wasm32")]
+    firmware_sel: usize,
+    #[cfg(target_arch = "wasm32")]
+    firmware_loading: bool,
+    #[cfg(target_arch = "wasm32")]
+    firmware_error: Option<String>,
     /// a Msg sender for the wasm connect-first wrapper (worker has its own)
     msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
@@ -353,15 +499,23 @@ impl App {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
-        let recovery_confirmed: Confirm = std::rc::Rc::new(std::cell::RefCell::new(false));
-        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
-        let worker_confirmed: Confirm = recovery_confirmed.clone();
         #[cfg(not(target_arch = "wasm32"))]
         spawn_worker(cmd_rx, worker_tx);
         #[cfg(target_arch = "wasm32")]
-        spawn_worker_confirmed(cmd_rx, worker_tx, worker_confirmed);
+        spawn_worker_web(cmd_rx, worker_tx);
         let web_image_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let web_manifest_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        #[cfg(target_arch = "wasm32")]
+        let firmware_list_slot = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let task_slot = slot.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                *task_slot.borrow_mut() = Some(load_firmware_index().await);
+            });
+            slot
+        };
+        #[cfg(target_arch = "wasm32")]
+        let firmware_load_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
@@ -372,9 +526,18 @@ impl App {
             web_image: None,
             web_manifest_slot,
             web_manifest: None,
-            recovery_pending: None,
-            recovery_saved: false,
-            recovery_confirmed,
+            #[cfg(target_arch = "wasm32")]
+            firmware_list_slot,
+            #[cfg(target_arch = "wasm32")]
+            firmware_load_slot,
+            #[cfg(target_arch = "wasm32")]
+            firmware_entries: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            firmware_sel: 0,
+            #[cfg(target_arch = "wasm32")]
+            firmware_loading: false,
+            #[cfg(target_arch = "wasm32")]
+            firmware_error: None,
             msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
@@ -436,36 +599,76 @@ impl App {
         !matches!(self.phase, Phase::Idle)
     }
 
-    /// web: the write pass is paused until the recovery bundle is saved
-    fn render_recovery_gate(&mut self, ctx: &egui::Context) {
-        let Some(bytes) = self.recovery_pending.clone() else { return };
-        let mut open = true;
-        egui::Window::new(t!("recovery_gate_title"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(t!("recovery_gate_body"));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t!("recovery_download")).clicked() {
-                        bridge_download("recovery.bin", &bytes);
-                        self.recovery_saved = true;
+    #[cfg(target_arch = "wasm32")]
+    fn poll_firmware_slots(&mut self) {
+        let list_res = self.firmware_list_slot.borrow_mut().take();
+        if let Some(res) = list_res {
+            match res {
+                Ok(entries) => {
+                    log::info!("firmware index loaded: {} entries", entries.len());
+                    self.firmware_entries = entries;
+                    self.firmware_error = None;
+                    if !self.firmware_entries.is_empty() {
+                        self.select_firmware(0);
                     }
-                    if ui
-                        .add_enabled(self.recovery_saved, egui::Button::new(t!("recovery_saved_continue")))
-                        .clicked()
-                    {
-                        let _ = self.cmd_tx.send(Command::ConfirmRecovery);
-                        self.recovery_pending = None;
-                        self.recovery_saved = false;
-                    }
-                });
-            });
-        // keep repainting while the gate is up (worker polls the flag)
-        if self.recovery_pending.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                }
+                Err(e) => {
+                    log::error!("firmware index load failed: {e}");
+                    self.firmware_error = Some(e);
+                }
+            }
         }
+        let load_res = self.firmware_load_slot.borrow_mut().take();
+        if let Some(res) = load_res {
+            self.firmware_loading = false;
+            match res {
+                Ok(()) => self.firmware_error = None,
+                Err(e) => {
+                    log::error!("firmware download failed: {e}");
+                    self.firmware_error = Some(e);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn select_firmware(&mut self, idx: usize) {
+        let Some(entry) = self.firmware_entries.get(idx).cloned() else { return };
+        log::info!("selecting firmware: {} ({})", entry.label, entry.image);
+        self.firmware_sel = idx;
+        self.firmware_loading = true;
+        self.firmware_error = None;
+        self.last_error = None;
+        self.flash_ok = false;
+        self.web_image = None;
+        self.web_manifest = None;
+        self.image_path = None;
+        self.manifest_path = None;
+        let image_slot = self.web_image_slot.clone();
+        let manifest_slot = self.web_manifest_slot.clone();
+        let load_slot = self.firmware_load_slot.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let res = async {
+                let manifest_url = firmware_url(&entry.manifest);
+                let image_url = firmware_url(&entry.image);
+                let manifest = fetch_text(&manifest_url).await?;
+                let image = fetch_bytes(&image_url).await?;
+                Ok::<_, String>((manifest, image))
+            }
+            .await;
+            match res {
+                Ok((manifest, image)) => {
+                    log::info!("firmware downloaded: {} ({} bytes)", entry.image, image.len());
+                    *manifest_slot.borrow_mut() =
+                        Some((entry.manifest.clone(), manifest.into_bytes()));
+                    *image_slot.borrow_mut() = Some((entry.image.clone(), image));
+                    *load_slot.borrow_mut() = Some(Ok(()));
+                }
+                Err(e) => {
+                    *load_slot.borrow_mut() = Some(Err(e));
+                }
+            }
+        });
     }
 
     fn try_msg(&mut self) {
@@ -547,7 +750,7 @@ impl App {
                         // clobbered one.  names/scales keep blank-only
                         // seeding -- they are hand-maintained.
                         row.xpd = dev_xpd(avs[i])
-                            .map(|v| v.to_string())
+                            .map(format_xpd_mm)
                             .unwrap_or_default();
                         if row.name.trim().is_empty() {
                             row.name = dev_name(key).unwrap_or_default();
@@ -604,15 +807,6 @@ impl App {
                     // round's 100% must not bleed into this phase's label
                     self.progress = 0.0;
                 }
-                Msg::RecoveryBundle(bytes) => {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        self.recovery_pending = Some(bytes);
-                        self.recovery_saved = false;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let _ = bytes;
-                }
                 Msg::FlashDone => {
                     self.progress = 0.0;
                     self.write_pass = false;
@@ -666,29 +860,38 @@ impl App {
 /// dropped by the bridge) of the once-authorized device.
 pub(crate) type OpenFut<D> = Pin<Box<dyn Future<Output = Result<BootProto<D>>>>>;
 pub(crate) type OpenFn<D> = dyn Fn() -> OpenFut<D> + 'static;
-/// web: the write pass resumes when this flips true (recovery saved).
-/// Native never flips it -- the bundle goes to disk instead.
-pub(crate) type Confirm = std::rc::Rc<std::cell::RefCell<bool>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
     let open = || -> OpenFut<transport_hid::HidTransport> {
         Box::pin(async { Ok(BootProto::new(transport_hid::open(VID, PID)?)) })
     };
-    // native: the flag never flips (the bundle goes to disk); a local one
-    // satisfies the shared signature
-    std::thread::spawn(move || {
-        let confirmed: Confirm = std::rc::Rc::new(std::cell::RefCell::new(false));
-        block_on(worker(cmd_rx, tx, &open, &confirmed))
+    std::thread::spawn(move || loop {
+        let cmd = match cmd_rx.recv() {
+            Ok(c) => c,
+            Err(_) => break,
+        };
+        // a panicked worker sends no Msg and the UI hangs on its phase label
+        // forever -- convert panics into a visible failure.  This is the
+        // ONLY block_on on this thread: nesting block_on inside a running
+        // futures_executor LocalPool panics with EnterError.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on(handle_command(cmd, &tx, &open))
+        }));
+        if outcome.is_err() {
+            log::error!("worker panicked while handling a command");
+            let _ = tx.send(Msg::Failed(
+                "internal error (worker panicked) -- see ea9up.log".to_string(),
+            ));
+        }
     });
 }
 
-/// wasm: the worker also needs the shared recovery-confirmation flag
+/// wasm: drive the same worker as a local task on the browser event loop
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_worker_confirmed(
+pub(crate) fn spawn_worker_web(
     cmd_rx: mpsc::Receiver<Command>,
     tx: Sender<Msg>,
-    confirmed: std::rc::Rc<std::cell::RefCell<bool>>,
 ) {
     let open = || -> OpenFut<ea9up_core::transport_web::WebHidTransport> {
         Box::pin(async {
@@ -705,7 +908,18 @@ pub(crate) fn spawn_worker_confirmed(
         })
     };
     wasm_bindgen_futures::spawn_local(async move {
-        worker(cmd_rx, tx, &open, &confirmed).await;
+        loop {
+            let cmd = match cmd_rx.try_recv() {
+                Ok(c) => c,
+                Err(mpsc::TryRecvError::Empty) => {
+                    sleep_ms(50).await;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
+            // the wasm task cannot catch panics; it just dies to the console
+            handle_command(cmd, &tx, &open).await;
+        }
     });
 }
 
@@ -769,53 +983,15 @@ async fn sleep_ms(ms: u64) {
     }
 }
 
-async fn worker<D: Transport + 'static>(
-    cmd_rx: mpsc::Receiver<Command>,
-    tx: Sender<Msg>,
-    open: &OpenFn<D>,
-    confirmed: &Confirm,
-) {
-    loop {
-        // recv() would block the JS thread forever on wasm; poll + sleep
-        // keeps one code path for both backends
-        let cmd = match cmd_rx.try_recv() {
-            Ok(c) => c,
-            Err(mpsc::TryRecvError::Empty) => {
-                sleep_ms(50).await;
-                continue;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => break,
-        };
-        // a panicked worker sends no Msg and the UI hangs on its phase label
-        // forever -- convert panics into a visible failure (native only;
-        // the wasm task just dies to the console)
-        #[cfg(not(target_arch = "wasm32"))]
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            block_on(handle_command(cmd, &tx, open, confirmed))
-        }));
-        #[cfg(target_arch = "wasm32")]
-        let _outcome = handle_command(cmd, &tx, open, confirmed).await;
-        #[cfg(not(target_arch = "wasm32"))]
-        if outcome.is_err() {
-            log::error!("worker panicked while handling a command");
-            let _ = tx.send(Msg::Failed("internal error (worker panicked) -- see ea9up.log".to_string()));
-        }
-    }
-}
-
 async fn handle_command<D: Transport + 'static>(
     cmd: Command,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
-    confirmed: &Confirm,
 ) {
     let report = |tx: &Sender<Msg>, e: &Error| {
         let _ = tx.send(Msg::Failed(e.to_string()));
     };
     match cmd {
-        Command::ConfirmRecovery => {
-            *confirmed.borrow_mut() = true;
-        }
         Command::Ping => match open().await {
             Err(Error::NoDevice) => {
                 let _ = tx.send(Msg::NoDevice);
@@ -991,7 +1167,7 @@ async fn handle_command<D: Transport + 'static>(
             match patched {
                 Err(e) => report(tx, &e),
                 Ok(patched) => {
-                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), manifest_bytes.as_ref(), tx, open, false).await {
+                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), manifest_bytes.as_ref(), tx, open).await {
                         report(tx, &e);
                         return;
                     }
@@ -999,7 +1175,7 @@ async fn handle_command<D: Transport + 'static>(
                     // now, so the write pass matches; nothing to write
                     // -> one pass only
                     if !changes.is_empty() {
-                        if let Err(e) = do_write(&patched, changes, tx, open, confirmed).await {
+                        if let Err(e) = do_write(&patched, changes, tx, open).await {
                             report(tx, &e);
                         }
                     }
@@ -1072,18 +1248,18 @@ async fn do_flash<D: Transport + 'static>(
     manifest_bytes: Option<&(String, Vec<u8>)>,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
-    send_verified: bool,
 ) -> Result<()> {
-    let mut p = open().await?;
-    log::info!("flash: handle opened");
-    let installed = p.check().await?;
-    log::info!("flash: installed firmware {}.{}, dumping installed app", installed.0, installed.1);
-    let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len()).await?;
-    log::info!("flash: dump done, comparing");
-    let matches = installed_app.starts_with(&patched)
-        && installed_app[patched.len()..]
-            .iter()
-            .all(|&b| b == 0x00 || b == 0xFF);
+    // Read-only phase on its own handle: CHECK only.  The big installed-app
+    // dump is gone (it wedges the bootloader, 2026-12-10), and START+stream
+    // must run on a freshly opened handle -- any READ before START on the
+    // same handle desyncs the stream and garbage lands in flash.
+    let installed = {
+        let mut p = open().await?;
+        log::info!("flash: handle opened");
+        let v = p.check().await?;
+        log::info!("flash: installed firmware {}.{}", v.0, v.1);
+        v
+    };
     let manifest = match (manifest_path, manifest_bytes) {
         // web first: a picked manifest always carries bytes (its "path" is
         // just the display name, there is no disk to read)
@@ -1101,26 +1277,40 @@ async fn do_flash<D: Transport + 'static>(
         }
         (None, None) => None,
     };
-    let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, matches)?;
+    // GUI flash requires a manifest: it carries the START version triplet.
+    let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, false)?;
+    // Stream the full app span padded with 0xFF (the erase follows the
+    // written bytes, see cli cmd_flash) and verify the same padded image.
+    let app_span = (ea9up_core::consts::CFG_BASE - ea9up_core::consts::APP_BASE) as usize;
+    let image = if patched.len() < app_span {
+        padded(patched)
+    } else {
+        patched.to_vec()
+    };
     {
+        // fresh handle for START+stream (see the read phase above)
+        let mut p = open().await?;
         let progress_tx = tx.clone();
         p.set_progress(Some(Box::new(move |f| {
             let _ = progress_tx.send(Msg::Progress(f));
         })));
-        block_on(p.start(version))?;
-        block_on(p.stream(&patched))?;
+        p.start(version).await?;
+        p.stream(&image).await?;
     }
     log::info!("flash: stream done, waiting for replug to verify");
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
-        block_on(pipeline::verify_stream(p, &patched, &|f| {
-            let _ = tx.send(Msg::Progress(f));
-        }))
+        let image = image.clone();
+        let tx = tx.clone();
+        Box::pin(async move {
+            pipeline::verify_stream(p, &image, &|f| {
+                let _ = tx.send(Msg::Progress(f));
+            })
+            .await
+        })
     })
     .await?;
-    if send_verified {
-        let _ = tx.send(Msg::VerifiedOk { version });
-    }
+    let _ = tx.send(Msg::VerifiedOk { version });
     Ok(())
 }
 
@@ -1129,13 +1319,10 @@ async fn do_write<D: Transport + 'static>(
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
-    confirmed: &Confirm,
 ) -> Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = confirmed;
     let _ = tx.send(Msg::WritePhase);
-    // native only: the recovery bundle lands on disk before START; the web
-    // pass holds it in memory behind the download gate instead
+    // native: the recovery bundle lands on disk before START; web writes
+    // directly (the recovery download step is hidden)
     #[cfg(not(target_arch = "wasm32"))]
     let bundle_dir = {
         let dir = std::env::temp_dir().join("ea9up-recovery");
@@ -1183,32 +1370,31 @@ async fn do_write<D: Transport + 'static>(
                 let _ = progress_tx.send(Msg::Progress(f));
             })));
             #[cfg(not(target_arch = "wasm32"))]
-            block_on(pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir))?;
-            // web: no disk -- offer the bundle as a download and pause until
-            // the user confirms the save; only then may START leave
+            pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir).await?;
             #[cfg(target_arch = "wasm32")]
-            {
-                let bundle = pipeline::build_recovery_bundle(&st);
-                let _ = tx.send(Msg::RecoveryBundle(bundle));
-                *confirmed.borrow_mut() = false;
-                let deadline = now_ms() + 5.0 * 60.0 * 1000.0;
-                while !*confirmed.borrow_mut() {
-                    if now_ms() > deadline {
-                        return Err(Error::Refused(
-                            "the recovery bundle was not confirmed as saved within 5 minutes -- flashing aborted".into(),
-                        ));
-                    }
-                    sleep_ms(200).await;
-                }
-                block_on(pipeline::write_params_bare(&mut p, &st, app, &new_cfg))?;
-            }
+            pipeline::write_params_bare(&mut p, &st, app, &new_cfg).await?;
         }
     }
     let _ = tx.send(Msg::ReplugWait);
+    let expected_app = padded(app);
     let version = verify_after_replug(open, &|p| {
-        block_on(pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
-            let _ = tx.send(Msg::Progress(f));
-        }))
+        let expected_app = expected_app.clone();
+        let expected = expected.clone();
+        let absent = absent.clone();
+        let tx = tx.clone();
+        Box::pin(async move {
+            pipeline::verify_write(
+                p,
+                &expected_app,
+                &expected,
+                &absent,
+                true,
+                &|f| {
+                    let _ = tx.send(Msg::Progress(f));
+                },
+            )
+            .await
+        })
     })
     .await?;
     let _ = tx.send(Msg::WriteDone { version });
@@ -1218,15 +1404,24 @@ async fn do_write<D: Transport + 'static>(
 /// After replug the adapter may enumerate before its app firmware is ready
 /// to answer (slowest on Windows); one failed verify then is not a bad
 /// flash.  Retry Timeouts, reopening each time to resync the reply stream.
+type VerifyFut<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+
 async fn verify_after_replug<D: Transport + 'static>(
     open: &OpenFn<D>,
-    verify: &dyn Fn(&mut BootProto<D>) -> Result<()>,
+    verify: &dyn for<'a> Fn(&'a mut BootProto<D>) -> VerifyFut<'a>,
 ) -> Result<(u8, u8, u8)> {
     let mut p = wait_replug(open).await?;
     let mut last = Error::Timeout;
     for i in 0..5 {
-        match verify(&mut p).and_then(|_| block_on(p.check())) {
-            Ok(v) => return Ok(v),
+        match verify(&mut p).await {
+            Ok(()) => match p.check().await {
+                Ok(v) => return Ok(v),
+                Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
+                    log::warn!("verify attempt {} failed (transient): {e}", i + 1);
+                    last = e;
+                }
+                Err(e) => return Err(e),
+            },
             Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
                 log::warn!("verify attempt {} failed (transient): {e}", i + 1);
                 last = e;
@@ -1307,7 +1502,6 @@ impl eframe::App for App {
             self.last_error = Some(t!("close_while_busy").to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        self.render_recovery_gate(ctx);
         let picked_m = self.web_manifest_slot.borrow_mut().take();
         if let Some((name, bytes)) = picked_m {
             log::info!("manifest loaded in memory: {name}");
@@ -1322,6 +1516,8 @@ impl eframe::App for App {
             self.web_image = Some((name, bytes));
             self.load_sidecar();
         }
+        #[cfg(target_arch = "wasm32")]
+        self.poll_firmware_slots();
         self.try_msg();
         // auto-poll: once a second while idle.  Disconnected -> Rescan (full
         // config read); connected -> Ping (version only, keeps the table
@@ -1530,71 +1726,107 @@ impl App {
                     self.flash_button(ui);
                 });
             });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let slot = self.web_image_slot.clone();
-                        let mslot = self.web_manifest_slot.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let dlg = rfd::AsyncFileDialog::new().add_filter("bin", &["bin"]);
-                            if let Some(handle) = dlg.pick_file().await {
-                                let name = handle.file_name();
-                                let bytes = handle.read().await;
-                                *slot.borrow_mut() = Some((name, bytes));
-                                // the manifest usually sits next to the image:
-                                // offer the json picker right away (the user
-                                // can cancel -- the button still works)
-                                pick_file_into("json", &["json"], mslot);
-                            }
-                        });
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(p) = pick_file("bin", &["bin"]) {
-                        log::info!("image picked: {}", p.display());
-                        self.image_path = Some(p.clone());
-                        self.sidecar_path = Some(p.with_file_name("ea9up.json"));
-                        // derive manifest from image name: ea9-<ver>-release.bin -> ea9-<ver>-manifest.json
-                        let manifest = p.file_name().and_then(|n| n.to_str()).and_then(|n| {
-                            n.strip_suffix("-release.bin")
-                                .map(|v| p.with_file_name(format!("{v}-manifest.json")))
-                        })
-                        .filter(|m| m.exists())
-                        .or_else(|| {
-                            let m = p.with_file_name("manifest.json");
-                            m.exists().then_some(m)
-                        });
-                        self.manifest_path = manifest;
-                        self.load_sidecar();
-                    }
-                }
-                let label = match self.image_path.as_ref() {
-                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
-                    None => egui::RichText::new("(.bin)").weak(),
-                };
-                ui.label(label);
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
-                    .clicked()
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut sel = self.firmware_sel;
                 {
-                    #[cfg(target_arch = "wasm32")]
-                    pick_file_into("json", &["json"], self.web_manifest_slot.clone());
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(p) = pick_file("json", &["json"]) {
-                        log::info!("manifest picked: {}", p.display());
-                        self.manifest_path = Some(p);
-                    }
+                    let entries = &self.firmware_entries;
+                    let current = if let Some(e) = entries.get(self.firmware_sel) {
+                        e.label.clone()
+                    } else if self.firmware_error.is_some() {
+                        t!("firmware_list_failed").to_string()
+                    } else {
+                        t!("firmware_loading_list").to_string()
+                    };
+                    let enabled =
+                        !self.locked() && !self.firmware_loading && !entries.is_empty();
+                    ui.horizontal(|ui| {
+                        ui.label(t!("firmware_select"));
+                        ui.add_enabled_ui(enabled, |ui| {
+                            egui::ComboBox::from_id_source("firmware_select")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (i, e) in entries.iter().enumerate() {
+                                        ui.selectable_value(&mut sel, i, &e.label);
+                                    }
+                                });
+                        });
+                    });
                 }
-                let label = match self.manifest_path.as_ref() {
-                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
-                    None => egui::RichText::new(t!("no_manifest")).weak(),
-                };
-                ui.label(label);
-            });
-            if self.manifest_path.is_none() {
-                ui.label(egui::RichText::new(t!("manifest_hint")).weak().small());
+                if sel != self.firmware_sel {
+                    self.select_firmware(sel);
+                }
+                if self.firmware_loading {
+                    ui.label(egui::RichText::new(t!("firmware_loading_file")).weak().small());
+                } else if let Some(e) = &self.firmware_error {
+                    let prefix = if self.firmware_entries.is_empty() {
+                        t!("firmware_list_failed")
+                    } else {
+                        t!("firmware_download_failed")
+                    };
+                    ui.colored_label(status_err(self.dark), format!("{}: {}", prefix, e));
+                } else if let (Some(ip), Some(mp)) =
+                    (self.image_path.as_ref(), self.manifest_path.as_ref())
+                {
+                    let name = |p: &PathBuf| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.display().to_string())
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("{}  +  {}", name(ip), name(mp)))
+                            .weak()
+                            .small(),
+                    );
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
+                        if let Some(p) = pick_file("bin", &["bin"]) {
+                            log::info!("image picked: {}", p.display());
+                            self.image_path = Some(p.clone());
+                            self.sidecar_path = Some(p.with_file_name("ea9up.json"));
+                            // derive manifest from image name: ea9-<ver>-release.bin -> ea9-<ver>-manifest.json
+                            let manifest = p.file_name().and_then(|n| n.to_str()).and_then(|n| {
+                                n.strip_suffix("-release.bin")
+                                    .map(|v| p.with_file_name(format!("{v}-manifest.json")))
+                            })
+                            .filter(|m| m.exists())
+                            .or_else(|| {
+                                let m = p.with_file_name("manifest.json");
+                                m.exists().then_some(m)
+                            });
+                            self.manifest_path = manifest;
+                            self.load_sidecar();
+                        }
+                    }
+                    let label = match self.image_path.as_ref() {
+                        Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                        None => egui::RichText::new("(.bin)").weak(),
+                    };
+                    ui.label(label);
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
+                        .clicked()
+                    {
+                        if let Some(p) = pick_file("json", &["json"]) {
+                            log::info!("manifest picked: {}", p.display());
+                            self.manifest_path = Some(p);
+                        }
+                    }
+                    let label = match self.manifest_path.as_ref() {
+                        Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                        None => egui::RichText::new(t!("no_manifest")).weak(),
+                    };
+                    ui.label(label);
+                });
+                if self.manifest_path.is_none() {
+                    ui.label(egui::RichText::new(t!("manifest_hint")).weak().small());
+                }
             }
             match self.phase {
                 Phase::Working | Phase::Replug | Phase::Flashed => {
@@ -1797,12 +2029,17 @@ impl App {
                         round = s.idx + 1,
                         stage = if s.idx < 7 { "1" } else { "2" },
                         idle = s.idle,
-                        best = s.best,
+                        best = format!("{}mm", format_xpd_mm(s.best)),
                         score = s.best_score,
                         qual = qual
                     )
                 } else {
-                    t!("sweep_stale", focal = s.focal, round = s.idx + 1, best = s.best)
+                    t!(
+                        "sweep_stale",
+                        focal = s.focal,
+                        round = s.idx + 1,
+                        best = format!("{}mm", format_xpd_mm(s.best))
+                    )
                 };
                 ui.label(egui::RichText::new(line).small());
             }
@@ -1947,7 +2184,7 @@ impl App {
                                                                     row.name =
                                                                         e.name.to_string();
                                                                     row.xpd =
-                                                                        e.xpd.to_string();
+                                                                        format_xpd_mm(e.xpd);
                                                                     ui.memory_mut(|m| {
                                                                         m.close_popup()
                                                                     });
@@ -2254,13 +2491,9 @@ impl App {
             let av = avs[i];
             let xpd = row.xpd.trim();
             if !xpd.is_empty() {
-                match xpd.parse::<u16>() {
-                    Ok(v) if (200..=4095).contains(&v) => {
-                        changes.push(CfgChange::SetExitPupil { av, value: v });
-                    }
-                    _ => {
-                        return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
-                    }
+                match parse_xpd_mm(xpd) {
+                    Some(v) => changes.push(CfgChange::SetExitPupil { av, value: v }),
+                    None => return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i])),
                 }
             } else if self
                 .device_journal
@@ -2278,6 +2511,27 @@ impl App {
 
 }
 
+
+#[cfg(test)]
+mod xpd_mm_tests {
+    use super::{format_xpd_mm, parse_xpd_mm};
+
+    #[test]
+    fn xpd_round_trips_between_mm_and_firmware_tenths() {
+        assert_eq!(format_xpd_mm(650), "65.0");
+        assert_eq!(format_xpd_mm(4095), "409.5");
+        assert_eq!(format_xpd_mm(200), "20.0");
+        assert_eq!(parse_xpd_mm("65"), Some(650));
+        assert_eq!(parse_xpd_mm("65.0"), Some(650));
+        assert_eq!(parse_xpd_mm("65.50"), Some(655));
+        assert_eq!(parse_xpd_mm("20.0"), Some(200));
+        assert_eq!(parse_xpd_mm("409.5"), Some(4095));
+        assert_eq!(parse_xpd_mm("19.9"), None);
+        assert_eq!(parse_xpd_mm("409.6"), None);
+        assert_eq!(parse_xpd_mm("65.55"), None);
+        assert_eq!(parse_xpd_mm("abc"), None);
+    }
+}
 
 #[cfg(test)]
 mod i18n_tests {

@@ -80,7 +80,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: ea9up-cli <command>\n\
          \x20 check                          show the device's firmware version\n\
-         \x20 flash <image> [--manifest M]   flash firmware (names from the sidecar are re-applied)\n\
+         \x20 flash <image> --manifest M     flash firmware (names from the sidecar are re-applied)\n\
          \x20 read-params                    show the device's parameters\n\
          \x20 write-params <image> <change>...  (image must match the installed firmware)\n\
          \x20   changes: --lens <0..26>  --hw <1|2>  --reset-cal  --exit-pupil <f-stop>:<value>\n\
@@ -211,9 +211,6 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         patch_image(image_path, &bytes)?
     };
 
-    let mut p = open_device()?;
-    let installed = block_on(p.check())?;
-    log::info!("device reports firmware {}.{}.{}", installed.0, installed.1, installed.2);
     let manifest = match &manifest_path {
         Some(m) => {
             let mf = Manifest::load(m)?;
@@ -222,12 +219,19 @@ fn cmd_flash(args: &[String]) -> Result<()> {
         }
         None => None,
     };
-    let installed_app = block_on(p.dump(APP_BASE, APP_BYTES))?;
-    log::debug!("dumped app region, {} bytes", installed_app.len());
-    let image_matches_installed = installed_app.starts_with(&patched)
-        && installed_app[patched.len()..].iter().all(|&b| b == 0x00 || b == 0xFF);
-    let version = start_version(manifest.as_ref(), installed, image_matches_installed)?;
+    // CHECK on its own handle: START+stream must run on a freshly opened
+    // handle (any READ before START desyncs the stream), and the big
+    // app-region dump wedges the device (2026-12-10) -- so a flash needs a
+    // manifest for the START version triplet instead of comparing by dump.
+    let installed = {
+        let mut p = open_device()?;
+        let v = block_on(p.check())?;
+        log::info!("device reports firmware {}.{}.{}", v.0, v.1, v.2);
+        v
+    };
+    let version = start_version(manifest.as_ref(), installed, false)?;
     println!("starting flash, declaring version {}.{}.{}", version.0, version.1, version.2);
+    let mut p = open_device()?;
     progress_printer(&mut p);
     block_on(p.start(version))?;
     // stream the whole app span padded with 0xFF: the erase follows the

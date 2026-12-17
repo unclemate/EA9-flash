@@ -29,6 +29,25 @@ No system dependencies beyond a Rust toolchain (hidapi is linked by the
 `hidapi` crate; on Linux it uses the system `libudev`/hidraw — install
 `libudev-devel`/`libudev-dev` if the build asks for it).
 
+### Web firmware directory
+
+The wasm build does not use the local file picker: it loads the firmware
+list from `firmware/index.json` relative to the page URL (Trunk copies
+`gui/firmware/` to `dist/firmware/`). Publish new firmware by adding the
+`.bin` and its manifest there and listing it in `index.json`:
+
+```json
+{
+  "firmwares": [
+    { "name": "EA9 2.10.1", "image": "ea9-2.10.1-release.bin",
+      "manifest": "ea9-2.10.1-manifest.json" }
+  ]
+}
+```
+
+`image` and `manifest` are file names under `firmware/` (absolute / full
+URLs are also accepted). Native builds keep the local file dialog.
+
 ## Install
 
 - **Windows / macOS**: run the built `ea9up-gui` binary; no driver needed.
@@ -66,7 +85,7 @@ No system dependencies beyond a Rust toolchain (hidapi is linked by the
 
 ```
 ea9up-cli check
-ea9up-cli flash <image> [--manifest manifest.json]
+ea9up-cli flash <image> --manifest manifest.json
 ea9up-cli read-params
 ea9up-cli names <image> --set 11="Summicron 50"
 ea9up-cli write-params <image> --lens 11 --hw 2 --exit-pupil 35:650
