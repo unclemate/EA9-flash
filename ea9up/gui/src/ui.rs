@@ -1446,9 +1446,11 @@ impl eframe::App for App {
         // auto-fit the window to the content: the cursor measurement
         // includes the top margin, so add only the bottom margin.  A small
         // dead-band keeps the loop from oscillating; setting InnerSize
-        // re-lays out and converges.
+        // re-lays out and converges.  (web: the canvas fills the viewport,
+        // InnerSize is not implemented there)
         let want_w = (self.content_w + 32.0_f32).round();
         let want = (self.content_h + 16.0_f32).round();
+        #[cfg(not(target_arch = "wasm32"))]
         if self.content_h > 0.0 {
             let (cur_w, cur_h) = ctx.input(|i| (i.screen_rect.width(), i.screen_rect.height()));
             if (cur_w - want_w).abs() > 2.0 || (cur_h - want).abs() > 2.0 {
@@ -1457,6 +1459,8 @@ impl eframe::App for App {
                 )));
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (want_w, want);
     }
 }
 
