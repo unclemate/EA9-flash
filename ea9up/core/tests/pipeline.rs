@@ -1,9 +1,9 @@
+use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg;
-use ea9up_core::consts::{CFG_LEN};
 use ea9up_core::error::Error;
 use ea9up_core::pipeline::{
-    apply_changes, read_device, verify_write, write_params, CfgChange,
+    apply_changes, read_device, verify_write, write_params, write_params_bare, CfgChange,
 };
 use ea9up_core::transport::MockTransport;
 use std::path::PathBuf;
@@ -58,7 +58,7 @@ fn read_device_assembles_app_and_cfg_from_pages() {
     let cfg_region = blank_cfg();
     let mock = scripted_device(&valid_app(), &cfg_region);
     let mut p = BootProto::new(mock);
-    let st = read_device(&mut p).unwrap();
+    let st = block_on(read_device(&mut p)).unwrap();
     assert_eq!(st.version, (1, 8, 0));
     assert_eq!(st.app.len(), APP_BYTES);
     assert_eq!(&st.app[..100], &valid_app()[..]);
@@ -135,7 +135,7 @@ fn an_active_sweep_refuses_every_change_except_reset() {
 fn read_state(app: &[u8], cfg_region: &[u8; 4096]) -> ea9up_core::pipeline::DeviceState {
     let mock = scripted_device(app, cfg_region);
     let mut p = BootProto::new(mock);
-    let mut st = read_device(&mut p).unwrap();
+    let mut st = block_on(read_device(&mut p)).unwrap();
     st.version = (1, 8, 0);
     st
 }
@@ -162,13 +162,50 @@ fn write_params_saves_the_bundle_before_start_and_streams_the_pseudo_image() {
     }
     let mut p = BootProto::new(mock);
     let dir = tmp_dir("bundle");
-    write_params(&mut p, &state, &app, &want_cfg, &dir).unwrap();
+    block_on(write_params(&mut p, &state, &app, &want_cfg, &dir)).unwrap();
 
     let bundle = std::fs::read(dir.join("recovery.bin")).unwrap();
     let mut want = app.clone();
     want.resize(APP_BYTES, 0);
     want.extend_from_slice(&blank_cfg());
     assert_eq!(bundle, want, "recovery bundle = original app + cfg");
+
+    // the web path (no disk): write_params_bare must stream the exact same
+    // bytes and return the identical bundle
+    let chunks = 0x18400usize / 64 + 1;
+    let mut mock2 = MockTransport::new();
+    let mut start_rep = [0u8; 64];
+    start_rep[..4].copy_from_slice(&ea9up_core::consts::MAGIC);
+    start_rep[4..6].copy_from_slice(&[0x01, 0x01]);
+    mock2.push_reply(start_rep);
+    for _ in 0..chunks {
+        mock2.push_reply([0u8; 64]);
+    }
+    let mut p2 = BootProto::new(mock2);
+    let bundle2 = block_on(write_params_bare(&mut p2, &state, &app, &want_cfg)).unwrap();
+    assert_eq!(bundle2, want, "bare bundle = build_recovery_bundle(state)");
+    assert_eq!(
+        p2.into_inner().sends(),
+        {
+            // re-run the disk variant's sends? they are gone with p -- compare
+            // against the first run's scripted expectation instead: the sends
+            // are [START][chunks...] and bare must match the disk sequence,
+            // proven by re-running write_params on a fresh mock and comparing
+            let chunks = 0x18400usize / 64 + 1;
+            let mut mock3 = MockTransport::new();
+            let mut start_rep = [0u8; 64];
+            start_rep[..4].copy_from_slice(&ea9up_core::consts::MAGIC);
+            start_rep[4..6].copy_from_slice(&[0x01, 0x01]);
+            mock3.push_reply(start_rep);
+            for _ in 0..chunks {
+                mock3.push_reply([0u8; 64]);
+            }
+            let mut p3 = BootProto::new(mock3);
+            block_on(write_params(&mut p3, &state, &app, &want_cfg, &dir)).unwrap();
+            p3.into_inner().sends()
+        },
+        "bare and disk variants send the identical byte sequence"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -192,7 +229,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &post_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}).unwrap();
+    block_on(verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {})).unwrap();
 
     // now flip one journal byte in the device's cfg: expect Verify
     let mut bad_cfg = post_cfg;
@@ -201,7 +238,7 @@ fn verify_write_passes_when_flash_matches_and_fails_on_a_flipped_journal() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &bad_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    match verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}) {
+    match block_on(verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {})) {
         Err(Error::Verify { .. }) => {}
         other => panic!("expected Verify, got {:?}", other.map(|_| ())),
     }
@@ -221,7 +258,7 @@ fn verify_write_masks_the_log_window_for_debug_images() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &blank_cfg(), &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {}).unwrap();
+    block_on(verify_write(&mut p, &full_app, &expected_records, &[], true, &|_| {})).unwrap();
 }
 
 #[test]
@@ -229,10 +266,10 @@ fn write_params_refuses_an_app_that_differs_from_the_installed_one() {
     let state = read_state(&valid_app(), &blank_cfg());
     let mut other = valid_app();
     other[50] ^= 0xFF;
-    let mut mock = MockTransport::new();
+    let mock = MockTransport::new();
     let mut p = BootProto::new(mock);
     assert!(matches!(
-        write_params(&mut p, &state, &other, &blank_cfg(), &tmp_dir("x")),
+        block_on(write_params(&mut p, &state, &other, &blank_cfg(), &tmp_dir("x"))),
         Err(Error::Refused(_))
     ));
 }
@@ -315,7 +352,7 @@ fn verify_write_fails_when_a_removed_key_lingers_on_device() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &post_cfg, &mut mock);
     let mut p = BootProto::new(mock);
-    match verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {}) {
+    match block_on(verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {})) {
         Err(Error::Verify { .. }) => {}
         other => panic!("expected Verify, got {:?}", other.map(|_| ())),
     }
@@ -323,5 +360,5 @@ fn verify_write_fails_when_a_removed_key_lingers_on_device() {
     let mut mock = MockTransport::new();
     scripted_flash(&app, &blank_cfg(), &mut mock);
     let mut p = BootProto::new(mock);
-    verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {}).unwrap();
+    block_on(verify_write(&mut p, &full_app, &[], &[5034], true, &|_| {})).unwrap();
 }

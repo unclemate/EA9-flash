@@ -891,7 +891,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ea9up-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ea9up-core",
  "env_logger",
@@ -901,19 +901,23 @@ dependencies = [
 
 [[package]]
 name = "ea9up-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "futures-executor",
  "hidapi",
+ "js-sys",
  "log",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
 name = "ea9up-gui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dark-light",
  "ea9up-core",
@@ -921,11 +925,16 @@ dependencies = [
  "egui_extras",
  "env_logger",
  "image",
+ "js-sys",
  "log",
  "rfd",
  "rust-i18n",
+ "serde_json",
  "sha2",
  "sys-locale",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -1290,6 +1299,17 @@ name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-executor"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "futures-util",
+]
 
 [[package]]
 name = "futures-io"

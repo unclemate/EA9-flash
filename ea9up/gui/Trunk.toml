@@ -1,0 +1,5 @@
+[build]
+# this machine's `cargo` is a systemd-run shell alias; trunk needs the real
+# rustup binary whose sysroot has the wasm32 std
+cargo_path = "/home/changh/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"
+rustflags = ["--cfg=web_sys_unstable_apis"]

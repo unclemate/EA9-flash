@@ -3,6 +3,8 @@
 //! moment a write starts until verification finishes.
 
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
+use ea9up_core::block_on;
 use ea9up_core::bootproto::BootProto;
 use ea9up_core::cfg::CfgValue;
 use ea9up_core::consts::{VID, PID};
@@ -11,11 +13,182 @@ use ea9up_core::lens_db;
 use ea9up_core::lens_table::{self, FOCALS};
 use ea9up_core::pipeline::{self, CfgChange};
 use ea9up_core::sidecar::{self, Sidecar, SidecarEntry};
+
+#[cfg(not(target_arch = "wasm32"))]
 use ea9up_core::transport_hid;
+
+/// wasm compile stub: the real WebHID transport replaces this in the web
+/// tasks; everything here only has to type-check.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod transport_hid {
+    use ea9up_core::error::{Error, Result};
+    use ea9up_core::transport::Transport;
+    use std::time::Duration;
+
+    pub struct HidTransport;
+
+    impl Transport for HidTransport {
+        async fn send(&mut self, _payload: &[u8]) -> Result<()> {
+            Err(Error::NoDevice)
+        }
+        async fn recv(&mut self, _timeout_ms: u32) -> Result<[u8; 64]> {
+            Err(Error::NoDevice)
+        }
+    }
+
+    pub fn open(_vid: u16, _pid: u16) -> Result<HidTransport> {
+        Err(Error::NoDevice)
+    }
+
+    pub fn replug_settle() -> Duration {
+        Duration::from_millis(800)
+    }
+}
+
+/// File picker: native rfd.
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter(filter, exts).pick_file()
+}
+
+#[cfg(target_arch = "wasm32")]
+const FIRMWARE_BASE: &str = "firmware";
+
+/// One selectable firmware from the same-origin index at `firmware/index.json`.
+/// `image` / `manifest` are file names relative to `FIRMWARE_BASE` (or
+/// absolute / full URLs).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+struct FirmwareEntry {
+    label: String,
+    image: String,
+    manifest: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn firmware_url(file: &str) -> String {
+    if file.starts_with("http://") || file.starts_with("https://") || file.starts_with('/') {
+        file.to_string()
+    } else {
+        format!("{FIRMWARE_BASE}/{file}")
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn derive_manifest(image: &str) -> String {
+    if let Some(base) = image.strip_suffix("-release.bin") {
+        return format!("{base}-manifest.json");
+    }
+    let stem = image.rsplit_once('.').map(|(s, _)| s).unwrap_or(image);
+    format!("{stem}-manifest.json")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("firmware/index.json: {e}"))?;
+    let arr = match &v {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(o) => o
+            .get("firmwares")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "firmware/index.json: missing \"firmwares\" array".to_string())?,
+        _ => return Err("firmware/index.json: expected an array or object".into()),
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let entry = match item {
+            serde_json::Value::String(s) => FirmwareEntry {
+                label: s.clone(),
+                image: s.clone(),
+                manifest: derive_manifest(s),
+            },
+            serde_json::Value::Object(o) => {
+                let image = o
+                    .get("image")
+                    .or_else(|| o.get("file"))
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| "firmware/index.json: entry missing \"image\"".to_string())?
+                    .to_string();
+                let manifest = o
+                    .get("manifest")
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| derive_manifest(&image));
+                let label = o
+                    .get("name")
+                    .or_else(|| o.get("label"))
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| image.clone());
+                FirmwareEntry { label, image, manifest }
+            }
+            _ => return Err("firmware/index.json: entry must be a string or object".into()),
+        };
+        out.push(entry);
+    }
+    if out.is_empty() {
+        return Err("firmware/index.json: no firmwares listed".into());
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_response(url: &str) -> std::result::Result<web_sys::Response, String> {
+    use wasm_bindgen::JsCast;
+    let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| format!("{url}: {e:?}"))?;
+    let resp: web_sys::Response = resp
+        .dyn_into()
+        .map_err(|_| format!("{url}: response is not a Response"))?;
+    if !resp.ok() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    Ok(resp)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_text(url: &str) -> std::result::Result<String, String> {
+    let resp = fetch_response(url).await?;
+    let val = wasm_bindgen_futures::JsFuture::from(
+        resp.text().map_err(|e| format!("{url}: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("{url}: {e:?}"))?;
+    val.as_string().ok_or_else(|| format!("{url}: body is not text"))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
+    let resp = fetch_response(url).await?;
+    let buf = wasm_bindgen_futures::JsFuture::from(
+        resp.array_buffer().map_err(|e| format!("{url}: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("{url}: {e:?}"))?;
+    let arr = js_sys::Uint8Array::new(&buf);
+    let mut out = vec![0u8; arr.length() as usize];
+    arr.copy_to(&mut out);
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_firmware_index() -> std::result::Result<Vec<FirmwareEntry>, String> {
+    let url = format!("{FIRMWARE_BASE}/index.json");
+    let text = fetch_text(&url).await?;
+    log::info!("firmware index fetched from {url}");
+    parse_firmware_index(&text)
+}
 use rust_i18n::t;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
-use std::time::{Duration, Instant};
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+use crate::clock::now_ms;
+use ea9up_core::transport::Transport;
 
 const STOPS: [&str; 27] = [
     "f/1.4", "f/1.6", "f/1.8", "f/2.0", "f/2.2", "f/2.5", "f/2.8", "f/3.2",
@@ -38,6 +211,48 @@ fn stop_label(av: u16) -> String {
     String::new()
 }
 
+/// Exit-pupil values live in the firmware in tenths of a millimetre
+/// (200..=4095). The UI shows and accepts millimetres; these two helpers
+/// are the single conversion boundary.
+fn format_xpd_mm(raw: u16) -> String {
+    format!("{}.{}", raw / 10, raw % 10)
+}
+
+fn parse_xpd_mm(input: &str) -> Option<u16> {
+    let s = input.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (s, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    if !int_part.chars().all(|c| c.is_ascii_digit())
+        || !frac_part.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let int = if int_part.is_empty() {
+        0
+    } else {
+        int_part.parse::<u32>().ok()?
+    };
+    let frac_trimmed = frac_part.trim_end_matches('0');
+    if frac_trimmed.len() > 1 {
+        return None; // only 0.1 mm steps exist in the firmware
+    }
+    let frac = if frac_trimmed.is_empty() {
+        0
+    } else {
+        frac_trimmed.parse::<u32>().ok()?
+    };
+    let raw = int.checked_mul(10)?.checked_add(frac)?;
+    if !(200..=4095).contains(&raw) {
+        return None;
+    }
+    Some(raw as u16)
+}
+
 pub enum Command {
     /// Presence check while connected: version only, no cfg dump -- must
     /// not clobber a table the user is editing.
@@ -46,7 +261,12 @@ pub enum Command {
     Rescan { table: TableHint },
     /// Flash the image, then write the table's names/exit pupils to the
     /// device -- one button, two verified passes.
-    FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange> },
+    FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange>,
+        /// web: the picked image already in memory (native: None, read
+        /// from `path`); sidecar patching has no disk on wasm
+        image: Option<(String, Vec<u8>)>,
+        /// web: the picked manifest json in memory (native: None)
+        manifest_bytes: Option<(String, Vec<u8>)> },
 }
 
 /// How the worker should obtain the slot->av/focal table this rescan
@@ -177,6 +397,28 @@ fn visuals(dark: bool) -> egui::Visuals {
 
 pub struct App {
     rx: mpsc::Receiver<Msg>,
+    /// web: the picked image in memory; the slot is filled by the async
+    /// file dialog task and drained once per frame
+    web_image_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
+    web_image: Option<(String, Vec<u8>)>,
+    web_manifest_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
+    web_manifest: Option<(String, Vec<u8>)>,
+    #[cfg(target_arch = "wasm32")]
+    firmware_list_slot: std::rc::Rc<
+        std::cell::RefCell<Option<std::result::Result<Vec<FirmwareEntry>, String>>>,
+    >,
+    #[cfg(target_arch = "wasm32")]
+    firmware_load_slot: std::rc::Rc<std::cell::RefCell<Option<std::result::Result<(), String>>>>,
+    #[cfg(target_arch = "wasm32")]
+    firmware_entries: Vec<FirmwareEntry>,
+    #[cfg(target_arch = "wasm32")]
+    firmware_sel: usize,
+    #[cfg(target_arch = "wasm32")]
+    firmware_loading: bool,
+    #[cfg(target_arch = "wasm32")]
+    firmware_error: Option<String>,
+    /// a Msg sender for the wasm connect-first wrapper (worker has its own)
+    msg_tx: Sender<Msg>,
     cmd_tx: Sender<Command>,
     phase: Phase,
     version: Option<(u8, u8, u8)>,
@@ -224,7 +466,7 @@ pub struct App {
     /// real progress of the in-flight cfg read, 0..1
     read_progress: f32,
     /// when the last cfg read succeeded -- drives the transient note
-    cfg_ok_at: Option<std::time::Instant>,
+    cfg_ok_at: Option<f64>,
     /// the flash pass is in its post-replug verification
     verifying: bool,
     /// the write pass is in its post-replug verification
@@ -238,7 +480,7 @@ pub struct App {
     logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
     /// second so plugging the EA9 fills the table without a manual rescan
-    poll_at: Instant,
+    poll_at: f64,
     /// last frame's rendered content height -- drives the window-height
     /// auto-fit (no dead space below, nothing clipped)
     content_h: f32,
@@ -257,13 +499,46 @@ impl App {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
-        std::thread::spawn(move || worker(cmd_rx, worker_tx));
+        #[cfg(not(target_arch = "wasm32"))]
+        spawn_worker(cmd_rx, worker_tx);
+        #[cfg(target_arch = "wasm32")]
+        spawn_worker_web(cmd_rx, worker_tx);
+        let web_image_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let web_manifest_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        #[cfg(target_arch = "wasm32")]
+        let firmware_list_slot = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let task_slot = slot.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                *task_slot.borrow_mut() = Some(load_firmware_index().await);
+            });
+            slot
+        };
+        #[cfg(target_arch = "wasm32")]
+        let firmware_load_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
             .collect();
         let app = App {
             rx,
+            web_image_slot,
+            web_image: None,
+            web_manifest_slot,
+            web_manifest: None,
+            #[cfg(target_arch = "wasm32")]
+            firmware_list_slot,
+            #[cfg(target_arch = "wasm32")]
+            firmware_load_slot,
+            #[cfg(target_arch = "wasm32")]
+            firmware_entries: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            firmware_sel: 0,
+            #[cfg(target_arch = "wasm32")]
+            firmware_loading: false,
+            #[cfg(target_arch = "wasm32")]
+            firmware_error: None,
+            msg_tx: tx.clone(),
             cmd_tx,
             phase: Phase::Idle,
             version: None,
@@ -299,7 +574,7 @@ impl App {
             dark: true,
             show_about: false,
             logo_tex: None,
-            poll_at: Instant::now(),
+            poll_at: 0.0,
             content_h: 0.0,
             content_w: 0.0,
         };
@@ -324,6 +599,78 @@ impl App {
         !matches!(self.phase, Phase::Idle)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn poll_firmware_slots(&mut self) {
+        let list_res = self.firmware_list_slot.borrow_mut().take();
+        if let Some(res) = list_res {
+            match res {
+                Ok(entries) => {
+                    log::info!("firmware index loaded: {} entries", entries.len());
+                    self.firmware_entries = entries;
+                    self.firmware_error = None;
+                    if !self.firmware_entries.is_empty() {
+                        self.select_firmware(0);
+                    }
+                }
+                Err(e) => {
+                    log::error!("firmware index load failed: {e}");
+                    self.firmware_error = Some(e);
+                }
+            }
+        }
+        let load_res = self.firmware_load_slot.borrow_mut().take();
+        if let Some(res) = load_res {
+            self.firmware_loading = false;
+            match res {
+                Ok(()) => self.firmware_error = None,
+                Err(e) => {
+                    log::error!("firmware download failed: {e}");
+                    self.firmware_error = Some(e);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn select_firmware(&mut self, idx: usize) {
+        let Some(entry) = self.firmware_entries.get(idx).cloned() else { return };
+        log::info!("selecting firmware: {} ({})", entry.label, entry.image);
+        self.firmware_sel = idx;
+        self.firmware_loading = true;
+        self.firmware_error = None;
+        self.last_error = None;
+        self.flash_ok = false;
+        self.web_image = None;
+        self.web_manifest = None;
+        self.image_path = None;
+        self.manifest_path = None;
+        let image_slot = self.web_image_slot.clone();
+        let manifest_slot = self.web_manifest_slot.clone();
+        let load_slot = self.firmware_load_slot.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let res = async {
+                let manifest_url = firmware_url(&entry.manifest);
+                let image_url = firmware_url(&entry.image);
+                let manifest = fetch_text(&manifest_url).await?;
+                let image = fetch_bytes(&image_url).await?;
+                Ok::<_, String>((manifest, image))
+            }
+            .await;
+            match res {
+                Ok((manifest, image)) => {
+                    log::info!("firmware downloaded: {} ({} bytes)", entry.image, image.len());
+                    *manifest_slot.borrow_mut() =
+                        Some((entry.manifest.clone(), manifest.into_bytes()));
+                    *image_slot.borrow_mut() = Some((entry.image.clone(), image));
+                    *load_slot.borrow_mut() = Some(Ok(()));
+                }
+                Err(e) => {
+                    *load_slot.borrow_mut() = Some(Err(e));
+                }
+            }
+        });
+    }
+
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -332,7 +679,7 @@ impl App {
                     // cfg read succeeded -- drop a leftover flash bar/status
                     self.flash_ok = false;
                     self.progress = 0.0;
-                    self.cfg_ok_at = Some(std::time::Instant::now());
+                    self.cfg_ok_at = Some(now_ms());
                     self.version = Some(version);
                     self.device_lens = lens;
                     // journal values seed the table's xpd column; rows the
@@ -403,7 +750,7 @@ impl App {
                         // clobbered one.  names/scales keep blank-only
                         // seeding -- they are hand-maintained.
                         row.xpd = dev_xpd(avs[i])
-                            .map(|v| v.to_string())
+                            .map(format_xpd_mm)
                             .unwrap_or_default();
                         if row.name.trim().is_empty() {
                             row.name = dev_name(key).unwrap_or_default();
@@ -507,127 +854,250 @@ impl App {
     }
 }
 
-fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
-    let open = || -> Result<BootProto<transport_hid::HidTransport>> {
-        Ok(BootProto::new(transport_hid::open(VID, PID)?))
+/// Shared async worker: both backends drive the same command handling.
+/// `open` yields a fresh protocol handle per call -- on the desktop a new
+/// hidapi open, on the web a fresh_handle() (close+reopen, stale reports
+/// dropped by the bridge) of the once-authorized device.
+pub(crate) type OpenFut<D> = Pin<Box<dyn Future<Output = Result<BootProto<D>>>>>;
+pub(crate) type OpenFn<D> = dyn Fn() -> OpenFut<D> + 'static;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
+    let open = || -> OpenFut<transport_hid::HidTransport> {
+        Box::pin(async { Ok(BootProto::new(transport_hid::open(VID, PID)?)) })
     };
+    std::thread::spawn(move || loop {
+        let cmd = match cmd_rx.recv() {
+            Ok(c) => c,
+            Err(_) => break,
+        };
+        // a panicked worker sends no Msg and the UI hangs on its phase label
+        // forever -- convert panics into a visible failure.  This is the
+        // ONLY block_on on this thread: nesting block_on inside a running
+        // futures_executor LocalPool panics with EnterError.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on(handle_command(cmd, &tx, &open))
+        }));
+        if outcome.is_err() {
+            log::error!("worker panicked while handling a command");
+            let _ = tx.send(Msg::Failed(
+                "internal error (worker panicked) -- see ea9up.log".to_string(),
+            ));
+        }
+    });
+}
+
+/// wasm: drive the same worker as a local task on the browser event loop
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn_worker_web(
+    cmd_rx: mpsc::Receiver<Command>,
+    tx: Sender<Msg>,
+) {
+    let open = || -> OpenFut<ea9up_core::transport_web::WebHidTransport> {
+        Box::pin(async {
+            let mut t = WEB_DEV
+                .with(|d| d.borrow().as_ref().map(|t| t.clone()))
+                .ok_or(Error::NoDevice)?;
+            if t.fresh_handle().await.is_err() {
+                // a physical replug: the cached HIDDevice object is stale,
+                // pick the (still authorized) device back up -- no prompt
+                t = ea9up_core::transport_web::reacquire(VID as u32, PID as u32).await?;
+                WEB_DEV.with(|d| *d.borrow_mut() = Some(t.clone()));
+            }
+            Ok(BootProto::new(t))
+        })
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            let cmd = match cmd_rx.try_recv() {
+                Ok(c) => c,
+                Err(mpsc::TryRecvError::Empty) => {
+                    sleep_ms(50).await;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
+            // the wasm task cannot catch panics; it just dies to the console
+            handle_command(cmd, &tx, &open).await;
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// the once-authorized WebHID device; the worker never prompts -- the
+    /// connect happens in a UI gesture (send_cmd_with_connect)
+    static WEB_DEV: std::cell::RefCell<Option<ea9up_core::transport_web::WebHidTransport>> =
+        std::cell::RefCell::new(None);
+    /// WebHID availability (Chromium only, secure context)
+    static HID_OK: bool = {
+        let nav = js_sys::Reflect::get(&js_sys::global(), &"navigator".into())
+            .unwrap_or(wasm_bindgen::JsValue::NULL);
+        js_sys::Reflect::has(&nav, &"hid".into()).unwrap_or(false)
+    };
+}
+
+/// wasm only: run a connect (requestDevice, needs the click's transient
+/// activation) before queuing the command; the worker itself never prompts.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn send_cmd_with_connect(cmd: Command, cmd_tx: &Sender<Command>, msg_tx: &Sender<Msg>) {
+    let msg_tx = msg_tx.clone();
+    let cmd_tx = cmd_tx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let have = WEB_DEV.with(|d| d.borrow().is_some());
+        log::info!("send_cmd_with_connect: device cached = {have}");
+        if !have {
+            match ea9up_core::transport_web::request_connect(VID as u32, PID as u32).await {
+                Ok(t) => WEB_DEV.with(|d| *d.borrow_mut() = Some(t)),
+                Err(Error::NoDevice) => {
+                    let _ = msg_tx.send(Msg::NoDevice);
+                    return;
+                }
+                Err(e) => {
+                    let _ = msg_tx.send(Msg::Failed(e.to_string()));
+                    return;
+                }
+            }
+        }
+        let _ = cmd_tx.send(cmd);
+    });
+}
+
+async fn sleep_ms(ms: u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let p = js_sys::Promise::new(&mut |res: js_sys::Function, _rej: js_sys::Function| {
+            web_sys::window()
+                .expect("no window")
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    &res,
+                    ms as i32,
+                )
+                .expect("setTimeout failed");
+        });
+        wasm_bindgen_futures::JsFuture::from(p).await.ok();
+    }
+}
+
+async fn handle_command<D: Transport + 'static>(
+    cmd: Command,
+    tx: &Sender<Msg>,
+    open: &OpenFn<D>,
+) {
     let report = |tx: &Sender<Msg>, e: &Error| {
         let _ = tx.send(Msg::Failed(e.to_string()));
     };
-    for cmd in cmd_rx {
-        // a panicked worker sends no Msg and the UI hangs on its phase label
-        // forever -- convert panics into a visible failure
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match cmd {
-            Command::Ping => match open() {
-                Err(Error::NoDevice) => {
-                    let _ = tx.send(Msg::NoDevice);
-                }
-                Err(Error::MultipleDevices(_)) => {
-                    let _ = tx.send(Msg::MultipleDevices);
-                }
-                Err(e) => report(&tx, &e),
-                Ok(mut p) => {
-                    // a dead/half-unplugged device keeps the handle open but
-                    // never replies -- the default 5 s timeout would stall
-                    // each poll that long, so ping with 1 s and treat any
-                    // no-answer as gone
-                    p.set_timeout(1000);
-                    match p.check() {
-                        Ok(version) => {
-                            let _ = tx.send(Msg::Connected { version, reading: false });
-                        }
-                        Err(_) => {
-                            let _ = tx.send(Msg::NoDevice);
-                        }
+    match cmd {
+        Command::Ping => match open().await {
+            Err(Error::NoDevice) => {
+                let _ = tx.send(Msg::NoDevice);
+            }
+            Err(Error::MultipleDevices(_)) => {
+                let _ = tx.send(Msg::MultipleDevices);
+            }
+            Err(e) => report(tx, &e),
+            Ok(mut p) => {
+                // a dead/half-unplugged device keeps the handle open but
+                // never replies -- the default 5 s timeout would stall
+                // each poll that long, so ping with 1 s and treat any
+                // no-answer as gone
+                p.set_timeout(1000);
+                match p.check().await {
+                    Ok(version) => {
+                        let _ = tx.send(Msg::Connected { version, reading: false });
+                    }
+                    Err(e) => {
+                        log::warn!("ping failed, treating as disconnected: {e}");
+                        let _ = tx.send(Msg::NoDevice);
                     }
                 }
-            },
-            Command::Rescan { table } => match open() {
-                Err(Error::NoDevice) => {
-                    let _ = tx.send(Msg::NoDevice);
-                }
-                Err(Error::MultipleDevices(_)) => {
-                    let _ = tx.send(Msg::MultipleDevices);
-                }
-                Err(e) => report(&tx, &e),
-                // version + cfg only: the app-image dump read_device does
-                // costs ~25 s over HID, which would stall every auto-poll
-                Ok(mut p) => {
-                    let cfg_of = |p: &mut BootProto<transport_hid::HidTransport>| -> Result<[u8; 4096]> {
-                        let mut cfg = [0xFF; 4096];
-                        cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize)?);
-                        Ok(cfg)
-                    };
-                    let version = match p.check() {
-                        Ok(v) => v,
-                        // just-replugged device can drop USB once more; the
-                        // next auto-poll rescans -- never show it as an error
-                        Err(e) if hid_disconnect(&e) => {
-                            let _ = tx.send(Msg::NoDevice);
-                            return;
-                        }
-                        Err(e) => {
-                            report(&tx, &e);
-                            return;
-                        }
-                    };
-                    if version == (0, 0, 0) {
+            }
+        },
+        Command::Rescan { table } => match open().await {
+            Err(Error::NoDevice) => {
+                let _ = tx.send(Msg::NoDevice);
+            }
+            Err(Error::MultipleDevices(_)) => {
+                let _ = tx.send(Msg::MultipleDevices);
+            }
+            Err(e) => report(tx, &e),
+            // version + cfg only: the app-image dump read_device does
+            // costs ~25 s over HID, which would stall every auto-poll
+            Ok(mut p) => {
+                let version = match p.check().await {
+                    Ok(v) => v,
+                    // just-replugged device can drop USB once more; the
+                    // next auto-poll rescans -- never show it as an error
+                    Err(e) if hid_disconnect(&e) => {
+                        log::warn!("rescan: disconnect-class error: {e}");
                         let _ = tx.send(Msg::NoDevice);
                         return;
                     }
-                    // phase 1: connected -- tell the UI before the slow reads
-                    let _ = tx.send(Msg::Connected { version, reading: true });
-                    let _ = tx.send(Msg::ReadProgress(0.05));
-                    // the slot table comes from the local image's locate()
-                    // when available; otherwise scan the flash window
-                    // structurally (short chunked reads only)
-                    let slot_focals = match table {
-                        TableHint::Addr(addr) => {
-                            let _ = tx.send(Msg::ReadProgress(0.1));
-                            match p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27) {
-                                Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
-                                    Ok(sf) => Some(sf),
-                                    Err(e) => {
-                                        log::warn!("lens table read implausible, ignored: {e}");
-                                        None
-                                    }
-                                },
-                                Err(e) => {
-                                    log::warn!("lens table dump failed, ignored: {e}");
-                                    None
-                                }
-                            }
-                        }
-                        TableHint::Scan => {
-                            let mut win = Vec::new();
-                            for k in 0..4u32 {
-                                match p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384) {
-                                    Ok(c) => {
-                                        win.extend_from_slice(&c);
-                                        let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
-                                    }
-                                    Err(e) => {
-                                        log::warn!("table scan chunk {k} failed: {e}");
-                                        break;
-                                    }
-                                }
-                            }
-                            match ea9up_core::lens_table::scan(&win) {
+                    Err(e) => {
+                        report(tx, &e);
+                        return;
+                    }
+                };
+                if version == (0, 0, 0) {
+                    log::warn!("rescan: version 0.0.0 -- app image missing/invalid or desynced reply");
+                    let _ = tx.send(Msg::NoDevice);
+                    return;
+                }
+                // phase 1: connected -- tell the UI before the slow reads
+                let _ = tx.send(Msg::Connected { version, reading: true });
+                let _ = tx.send(Msg::ReadProgress(0.05));
+                // the slot table comes from the local image's locate()
+                // when available; otherwise scan the flash window
+                // structurally (short chunked reads only)
+                let slot_focals = match table {
+                    TableHint::Addr(addr) => {
+                        let _ = tx.send(Msg::ReadProgress(0.1));
+                        match p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27).await {
+                            Ok(t) => match ea9up_core::lens_table::table_focals(&t) {
                                 Ok(sf) => Some(sf),
                                 Err(e) => {
-                                    log::warn!("lens table scan failed: {e}");
+                                    log::warn!("lens table read implausible, ignored: {e}");
                                     None
+                                }
+                            },
+                            Err(e) => {
+                                log::warn!("lens table dump failed, ignored: {e}");
+                                None
+                            }
+                        }
+                    }
+                    TableHint::Scan => {
+                        let mut win = Vec::new();
+                        for k in 0..4u32 {
+                            match p.dump(ea9up_core::consts::APP_BASE + k * 16384, 16384).await {
+                                Ok(c) => {
+                                    win.extend_from_slice(&c);
+                                    let _ = tx.send(Msg::ReadProgress(0.1 + 0.1 * k as f32));
+                                }
+                                Err(e) => {
+                                    log::warn!("table scan chunk {k} failed: {e}");
+                                    break;
                                 }
                             }
                         }
-                        TableHint::Skip => None,
-                    };
-                    match cfg_of(&mut p)
-                        .and_then(|cfg| {
-                            let _ = tx.send(Msg::ReadProgress(0.95));
-                            Ok((version, cfg))
-                        })
-                    {
+                        match ea9up_core::lens_table::scan(&win) {
+                            Ok(sf) => Some(sf),
+                            Err(e) => {
+                                log::warn!("lens table scan failed: {e}");
+                                None
+                            }
+                        }
+                    }
+                    TableHint::Skip => None,
+                };
+                let _ = tx.send(Msg::ReadProgress(0.95));
+                match dump_cfg_region(&mut p).await
+                    .map(|cfg| (version, cfg))
+                {
                     Ok((version, cfg)) => {
                         let names = ea9up_core::cfg::decode_names(&cfg);
                         let scales = ea9up_core::cfg::decode_scales(&cfg);
@@ -678,41 +1148,49 @@ fn worker(cmd_rx: mpsc::Receiver<Command>, tx: Sender<Msg>) {
                     Err(e) if hid_disconnect(&e) => {
                         let _ = tx.send(Msg::NoDevice);
                     }
-                    Err(e) => report(&tx, &e),
-                    }
+                    Err(e) => report(tx, &e),
                 }
-            },
-            Command::FlashAndWrite { path, manifest, changes } => {
-                let _ = tx.send(Msg::Busy);
-                // patch ONCE; both passes must see the patched image or the
-                // write pass would re-flash the raw file over the patches
-                match patched_image(&path) {
-                    Err(e) => report(&tx, &e),
-                    Ok(patched) => {
-                        if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), &tx, &open, false) {
-                            report(&tx, &e);
-                            return;
-                        }
-                        // the freshly flashed image is the installed one
-                        // now, so the write pass matches; nothing to write
-                        // -> one pass only
-                        if !changes.is_empty() {
-                            if let Err(e) = do_write(&patched, changes, &tx, &open) {
-                                report(&tx, &e);
-                            }
+            }
+        },
+        Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes } => {
+            log::info!("flash command received (image {} bytes, manifest {})",
+                image.as_ref().map(|(_, b)| b.len()).unwrap_or(0),
+                manifest_bytes.is_some());
+            let _ = tx.send(Msg::Busy);
+            // patch ONCE; both passes must see the patched image or the
+            // write pass would re-flash the raw file over the patches
+            let patched = match image {
+                Some((name, bytes)) => patched_image_bytes(&bytes)
+                    .map_err(|e| { log::warn!("web image {name}: {e}"); e }),
+                None => patched_image(&path),
+            };
+            match patched {
+                Err(e) => report(tx, &e),
+                Ok(patched) => {
+                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), manifest_bytes.as_ref(), tx, open).await {
+                        report(tx, &e);
+                        return;
+                    }
+                    // the freshly flashed image is the installed one
+                    // now, so the write pass matches; nothing to write
+                    // -> one pass only
+                    if !changes.is_empty() {
+                        if let Err(e) = do_write(&patched, changes, tx, open).await {
+                            report(tx, &e);
                         }
                     }
                 }
             }
-        }));
-        if outcome.is_err() {
-            log::error!("worker panicked while handling a command");
-            let _ = tx.send(Msg::Failed("internal error (worker panicked) -- see ea9up.log".to_string()));
         }
     }
 }
 
-type OpenFn = dyn Fn() -> Result<BootProto<transport_hid::HidTransport>> + Send + Sync;
+async fn dump_cfg_region<D: Transport>(p: &mut BootProto<D>) -> Result<[u8; 4096]> {
+    let mut cfg = [0xFF; 4096];
+    cfg.copy_from_slice(&p.dump(ea9up_core::consts::CFG_BASE, ea9up_core::consts::CFG_LEN as usize).await?);
+    Ok(cfg)
+}
+
 
 /// The image as it must reach the flash: sidecar names/focals/dial stops
 /// applied in place.  hash and locate() run on the RAW image -- a patched
@@ -743,6 +1221,16 @@ fn patched_image(path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(patched)
 }
 
+/// web: same patching from in-memory bytes; the sidecar-from-disk pass has
+/// no filesystem on wasm, so picked images arrive unpatched by the sidecar.
+fn patched_image_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
+    if !is_pseudo {
+        ea9up_core::pseudo::validate_app(bytes)?;
+    }
+    Ok(bytes.to_vec())
+}
+
 /// device flash address of the lens table: locate() it in the RAW image
 /// (patching happens in place, so the offset is the same on device)
 fn table_addr(image_path: &std::path::Path) -> Option<u32> {
@@ -751,94 +1239,119 @@ fn table_addr(image_path: &std::path::Path) -> Option<u32> {
     Some(ea9up_core::consts::APP_BASE + off as u32)
 }
 
-fn do_flash(
+async fn do_flash<D: Transport + 'static>(
     patched: &[u8],
     raw_path: &std::path::Path,
     manifest_path: Option<&std::path::Path>,
+    // web: (name, json bytes); hash verifies against `patched` (the same
+    // bytes the user picked, before patching -- identical on web)
+    manifest_bytes: Option<&(String, Vec<u8>)>,
     tx: &Sender<Msg>,
-    open: &OpenFn,
-    send_verified: bool,
+    open: &OpenFn<D>,
 ) -> Result<()> {
-    let mut p = open()?;
-    let installed = p.check()?;
-    let installed_app = p.dump(ea9up_core::consts::APP_BASE, patched.len())?;
-    let matches = installed_app.starts_with(&patched)
-        && installed_app[patched.len()..]
-            .iter()
-            .all(|&b| b == 0x00 || b == 0xFF);
-    let manifest = match manifest_path {
-        Some(mp) => {
+    // Read-only phase on its own handle: CHECK only.  The big installed-app
+    // dump is gone (it wedges the bootloader, 2026-12-10), and START+stream
+    // must run on a freshly opened handle -- any READ before START on the
+    // same handle desyncs the stream and garbage lands in flash.
+    let installed = {
+        let mut p = open().await?;
+        log::info!("flash: handle opened");
+        let v = p.check().await?;
+        log::info!("flash: installed firmware {}.{}", v.0, v.1);
+        v
+    };
+    let manifest = match (manifest_path, manifest_bytes) {
+        // web first: a picked manifest always carries bytes (its "path" is
+        // just the display name, there is no disk to read)
+        (_, Some((_, mb))) => {
+            let text = String::from_utf8(mb.clone())
+                .map_err(|_| Error::BadImage("manifest json is not UTF-8".into()))?;
+            let m = ea9up_core::pseudo::Manifest::from_bytes(&text)?;
+            m.verify_hash_bytes(patched)?;
+            Some(m)
+        }
+        (Some(mp), None) => {
             let m = ea9up_core::pseudo::Manifest::load(mp)?;
             m.verify_hash(raw_path)?;
             Some(m)
         }
-        None => None,
+        (None, None) => None,
     };
-    let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, matches)?;
-    let (ptx, prx) = mpsc::channel();
-    p.set_progress(Some(Box::new(move |f| {
-        let _ = ptx.send(f);
-    })));
-    let progress_tx = tx.clone();
-    let pump = std::thread::spawn(move || {
-        while let Ok(f) = prx.recv() {
+    // GUI flash requires a manifest: it carries the START version triplet.
+    let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, false)?;
+    // Stream the full app span padded with 0xFF (the erase follows the
+    // written bytes, see cli cmd_flash) and verify the same padded image.
+    let app_span = (ea9up_core::consts::CFG_BASE - ea9up_core::consts::APP_BASE) as usize;
+    let image = if patched.len() < app_span {
+        padded(patched)
+    } else {
+        patched.to_vec()
+    };
+    {
+        // fresh handle for START+stream (see the read phase above)
+        let mut p = open().await?;
+        let progress_tx = tx.clone();
+        p.set_progress(Some(Box::new(move |f| {
             let _ = progress_tx.send(Msg::Progress(f));
-        }
-    });
-    let res = || -> Result<()> {
-        p.start(version)?;
-        p.stream(&patched)?;
-        Ok(())
-    }();
-    // join the pump BEFORE any further Msg: a late Progress arriving after
-    // FlashDone/Failed would flip the UI's phase back to Working
-    drop(p);
-    pump.join().ok();
-    res?;
-    log::info!("stream done, waiting for replug to verify");
+        })));
+        p.start(version).await?;
+        p.stream(&image).await?;
+    }
+    log::info!("flash: stream done, waiting for replug to verify");
     let _ = tx.send(Msg::FlashDone);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_stream(p, &patched, &|f| {
-            let _ = tx.send(Msg::Progress(f));
+        let image = image.clone();
+        let tx = tx.clone();
+        Box::pin(async move {
+            pipeline::verify_stream(p, &image, &|f| {
+                let _ = tx.send(Msg::Progress(f));
+            })
+            .await
         })
-    })?;
-    if send_verified {
-        let _ = tx.send(Msg::VerifiedOk { version });
-    }
+    })
+    .await?;
+    let _ = tx.send(Msg::VerifiedOk { version });
     Ok(())
 }
 
-fn do_write(
+async fn do_write<D: Transport + 'static>(
     app: &[u8],
     changes: Vec<CfgChange>,
     tx: &Sender<Msg>,
-    open: &OpenFn,
+    open: &OpenFn<D>,
 ) -> Result<()> {
     let _ = tx.send(Msg::WritePhase);
-    let bundle_dir = std::env::temp_dir().join("ea9up-recovery");
-    std::fs::create_dir_all(&bundle_dir)?;
+    // native: the recovery bundle lands on disk before START; web writes
+    // directly (the recovery download step is hidden)
+    #[cfg(not(target_arch = "wasm32"))]
+    let bundle_dir = {
+        let dir = std::env::temp_dir().join("ea9up-recovery");
+        std::fs::create_dir_all(&dir)?;
+        dir
+    };
+    #[cfg(target_arch = "wasm32")]
+    let bundle_dir = std::path::PathBuf::new(); // unused by the bare path
     let expected: Vec<(u32, CfgValue)>;
     // removed journal keys are verified by absence: a blank CALR row
     // decodes to no record, so the positive record list cannot see it
-    let absent: Vec<u16>;    {
-        let mut p = open()?;
+    let absent: Vec<u16>;
+    {
+        let mut p = open().await?;
         // Safe read: the big app-region dump of read_device wedges the
         // device into fabricated-reply mode; version from CHECK, cfg from a
         // short dump, app assumed = the image just flashed (the GUI write
         // always follows do_flash of this same image)
-        let version = p.check()?;
+        let version = p.check().await?;
         let st = pipeline::DeviceState {
             version,
             app: padded(app),
-            cfg: pipeline::dump_cfg(&mut p)?,
+            cfg: pipeline::dump_cfg(&mut p).await?,
         };
         let new_cfg = pipeline::apply_changes(&st, &changes)?;
         expected = ea9up_core::cfg::decode_region(&new_cfg)
             .into_iter()
             .map(|(t, v, _)| (t, v))
             .collect();
-        // removed journal keys are verified by absence: a blank CALR row
-        // decodes to no record, so the positive record list cannot see it
         absent = changes
             .iter()
             .filter_map(|c| match c {
@@ -850,30 +1363,40 @@ fn do_write(
         // any READ on the handle before START desyncs the stream and
         // garbage lands in flash (observed 2026-12-10)
         drop(p);
-        let mut p = open()?;
-        // stream progress: same pump pattern as the flash pass
-        let (ptx, prx) = mpsc::channel();
-        p.set_progress(Some(Box::new(move |f| {
-            let _ = ptx.send(f);
-        })));
-        let progress_tx = tx.clone();
-        let pump = std::thread::spawn(move || {
-            while let Ok(f) = prx.recv() {
+        let mut p = open().await?;
+        {
+            let progress_tx = tx.clone();
+            p.set_progress(Some(Box::new(move |f| {
                 let _ = progress_tx.send(Msg::Progress(f));
-            }
-        });
-        let res = pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir);
-        // join the pump BEFORE any further Msg (see do_flash)
-        drop(p);
-        pump.join().ok();
-        res?;
+            })));
+            #[cfg(not(target_arch = "wasm32"))]
+            pipeline::write_params(&mut p, &st, app, &new_cfg, &bundle_dir).await?;
+            #[cfg(target_arch = "wasm32")]
+            pipeline::write_params_bare(&mut p, &st, app, &new_cfg).await?;
+        }
     }
     let _ = tx.send(Msg::ReplugWait);
+    let expected_app = padded(app);
     let version = verify_after_replug(open, &|p| {
-        pipeline::verify_write(p, &padded(app), &expected, &absent, true, &|f| {
-            let _ = tx.send(Msg::Progress(f));
+        let expected_app = expected_app.clone();
+        let expected = expected.clone();
+        let absent = absent.clone();
+        let tx = tx.clone();
+        Box::pin(async move {
+            pipeline::verify_write(
+                p,
+                &expected_app,
+                &expected,
+                &absent,
+                true,
+                &|f| {
+                    let _ = tx.send(Msg::Progress(f));
+                },
+            )
+            .await
         })
-    })?;
+    })
+    .await?;
     let _ = tx.send(Msg::WriteDone { version });
     Ok(())
 }
@@ -881,51 +1404,60 @@ fn do_write(
 /// After replug the adapter may enumerate before its app firmware is ready
 /// to answer (slowest on Windows); one failed verify then is not a bad
 /// flash.  Retry Timeouts, reopening each time to resync the reply stream.
-fn verify_after_replug(
-    open: &OpenFn,
-    verify: &dyn Fn(&mut BootProto<transport_hid::HidTransport>) -> Result<()>,
+type VerifyFut<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+
+async fn verify_after_replug<D: Transport + 'static>(
+    open: &OpenFn<D>,
+    verify: &dyn for<'a> Fn(&'a mut BootProto<D>) -> VerifyFut<'a>,
 ) -> Result<(u8, u8, u8)> {
-    let mut p = wait_replug(open)?;
+    let mut p = wait_replug(open).await?;
     let mut last = Error::Timeout;
     for i in 0..5 {
-        match verify(&mut p).and_then(|_| p.check()) {
-            Ok(v) => return Ok(v),
+        match verify(&mut p).await {
+            Ok(()) => match p.check().await {
+                Ok(v) => return Ok(v),
+                Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
+                    log::warn!("verify attempt {} failed (transient): {e}", i + 1);
+                    last = e;
+                }
+                Err(e) => return Err(e),
+            },
             Err(e) if matches!(e, Error::Timeout) || hid_disconnect(&e) => {
                 log::warn!("verify attempt {} failed (transient): {e}", i + 1);
                 last = e;
             }
             Err(e) => return Err(e),
         }
-        std::thread::sleep(Duration::from_secs(2));
-        if let Ok(np) = open() {
+        sleep_ms(2000).await;
+        if let Ok(np) = open().await {
             p = np;
         }
     }
     Err(last)
 }
 
-fn wait_replug(open: &OpenFn) -> Result<BootProto<transport_hid::HidTransport>> {
+async fn wait_replug<D: Transport + 'static>(open: &OpenFn<D>) -> Result<BootProto<D>> {
     // require the device to vanish first: an open that succeeds right away
     // may still be the boot transient whose reads are garbage
     let mut disconnected = false;
     for _ in 0..240 {
-        match open() {
+        match open().await {
             Ok(p) if disconnected => {
                 log::info!("replug: device is back");
-                std::thread::sleep(transport_hid::replug_settle());
+                sleep_ms(transport_hid::replug_settle().as_millis() as u64).await;
                 return Ok(p);
             }
-            Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+            Ok(_) => sleep_ms(1000).await,
             Err(Error::NoDevice) => {
                 if !disconnected {
                     log::info!("replug: waiting for the device to come back");
                 }
                 disconnected = true;
-                std::thread::sleep(Duration::from_secs(1));
+                sleep_ms(1000).await;
             }
             // during enumeration the node is briefly root-owned before the
             // udev rule applies -- wait for the rule, don't fail the flash
-            Err(Error::Permission) => std::thread::sleep(Duration::from_secs(1)),
+            Err(Error::Permission) => sleep_ms(1000).await,
             Err(e) => return Err(e),
         }
     }
@@ -970,13 +1502,29 @@ impl eframe::App for App {
             self.last_error = Some(t!("close_while_busy").to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        let picked_m = self.web_manifest_slot.borrow_mut().take();
+        if let Some((name, bytes)) = picked_m {
+            log::info!("manifest loaded in memory: {name}");
+            self.manifest_path = Some(PathBuf::from(&name));
+            self.web_manifest = Some((name, bytes));
+        }
+        let picked = self.web_image_slot.borrow_mut().take();
+        if let Some((name, bytes)) = picked {
+            log::info!("image loaded in memory: {name} ({} bytes)", bytes.len());
+            self.image_path = Some(PathBuf::from(&name));
+            self.sidecar_path = Some(PathBuf::from("ea9up.json"));
+            self.web_image = Some((name, bytes));
+            self.load_sidecar();
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.poll_firmware_slots();
         self.try_msg();
         // auto-poll: once a second while idle.  Disconnected -> Rescan (full
         // config read); connected -> Ping (version only, keeps the table
         // editable and still notices an unplug).
-        if matches!(self.phase, Phase::Idle) && Instant::now() >= self.poll_at
+        if matches!(self.phase, Phase::Idle) && now_ms() >= self.poll_at
         {
-            self.poll_at = Instant::now() + Duration::from_secs(1);
+            self.poll_at = now_ms() + 1000.0;
             if self.version.is_none() {
                 self.fresh_connect = true;
                 let _ = self.cmd_tx.send(Command::Rescan { table: self.table_hint() });
@@ -1094,9 +1642,11 @@ impl eframe::App for App {
         // auto-fit the window to the content: the cursor measurement
         // includes the top margin, so add only the bottom margin.  A small
         // dead-band keeps the loop from oscillating; setting InnerSize
-        // re-lays out and converges.
+        // re-lays out and converges.  (web: the canvas fills the viewport,
+        // InnerSize is not implemented there)
         let want_w = (self.content_w + 32.0_f32).round();
         let want = (self.content_h + 16.0_f32).round();
+        #[cfg(not(target_arch = "wasm32"))]
         if self.content_h > 0.0 {
             let (cur_w, cur_h) = ctx.input(|i| (i.screen_rect.width(), i.screen_rect.height()));
             if (cur_w - want_w).abs() > 2.0 || (cur_h - want).abs() > 2.0 {
@@ -1105,6 +1655,8 @@ impl eframe::App for App {
                 )));
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (want_w, want);
     }
 }
 
@@ -1131,7 +1683,11 @@ impl App {
                         .clicked()
                         .then(|| {
                             log::info!("rescan requested");
-                            self.cmd_tx.send(Command::Rescan { table: self.table_hint() }).ok()
+                            let cmd = Command::Rescan { table: self.table_hint() };
+                            #[cfg(target_arch = "wasm32")]
+                            send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+                            #[cfg(not(target_arch = "wasm32"))]
+                            self.cmd_tx.send(cmd).ok();
                         });
                 });
             });
@@ -1147,7 +1703,7 @@ impl App {
                 );
             } else if self
                 .cfg_ok_at
-                .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
+                .map(|t| now_ms() - t < 3000.0)
                 .unwrap_or(false)
             {
                 ui.label(
@@ -1170,50 +1726,107 @@ impl App {
                     self.flash_button(ui);
                 });
             });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("bin", &["bin"]).pick_file() {
-                        log::info!("image picked: {}", p.display());
-                        self.image_path = Some(p.clone());
-                        self.sidecar_path = Some(p.with_file_name("ea9up.json"));
-                        // derive manifest from image name: ea9-<ver>-release.bin -> ea9-<ver>-manifest.json
-                        let manifest = p.file_name().and_then(|n| n.to_str()).and_then(|n| {
-                            n.strip_suffix("-release.bin")
-                                .map(|v| p.with_file_name(format!("{v}-manifest.json")))
-                        })
-                        .filter(|m| m.exists())
-                        .or_else(|| {
-                            let m = p.with_file_name("manifest.json");
-                            m.exists().then_some(m)
-                        });
-                        self.manifest_path = manifest;
-                        self.load_sidecar();
-                    }
-                }
-                let label = match self.image_path.as_ref() {
-                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
-                    None => egui::RichText::new("(.bin)").weak(),
-                };
-                ui.label(label);
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
-                    .clicked()
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut sel = self.firmware_sel;
                 {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("json", &["json"]).pick_file() {
-                        log::info!("manifest picked: {}", p.display());
-                        self.manifest_path = Some(p);
-                    }
+                    let entries = &self.firmware_entries;
+                    let current = if let Some(e) = entries.get(self.firmware_sel) {
+                        e.label.clone()
+                    } else if self.firmware_error.is_some() {
+                        t!("firmware_list_failed").to_string()
+                    } else {
+                        t!("firmware_loading_list").to_string()
+                    };
+                    let enabled =
+                        !self.locked() && !self.firmware_loading && !entries.is_empty();
+                    ui.horizontal(|ui| {
+                        ui.label(t!("firmware_select"));
+                        ui.add_enabled_ui(enabled, |ui| {
+                            egui::ComboBox::from_id_source("firmware_select")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (i, e) in entries.iter().enumerate() {
+                                        ui.selectable_value(&mut sel, i, &e.label);
+                                    }
+                                });
+                        });
+                    });
                 }
-                let label = match self.manifest_path.as_ref() {
-                    Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
-                    None => egui::RichText::new(t!("no_manifest")).weak(),
-                };
-                ui.label(label);
-            });
-            if self.manifest_path.is_none() {
-                ui.label(egui::RichText::new(t!("manifest_hint")).weak().small());
+                if sel != self.firmware_sel {
+                    self.select_firmware(sel);
+                }
+                if self.firmware_loading {
+                    ui.label(egui::RichText::new(t!("firmware_loading_file")).weak().small());
+                } else if let Some(e) = &self.firmware_error {
+                    let prefix = if self.firmware_entries.is_empty() {
+                        t!("firmware_list_failed")
+                    } else {
+                        t!("firmware_download_failed")
+                    };
+                    ui.colored_label(status_err(self.dark), format!("{}: {}", prefix, e));
+                } else if let (Some(ip), Some(mp)) =
+                    (self.image_path.as_ref(), self.manifest_path.as_ref())
+                {
+                    let name = |p: &PathBuf| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.display().to_string())
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("{}  +  {}", name(ip), name(mp)))
+                            .weak()
+                            .small(),
+                    );
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.locked(), egui::Button::new(t!("browse"))).clicked() {
+                        if let Some(p) = pick_file("bin", &["bin"]) {
+                            log::info!("image picked: {}", p.display());
+                            self.image_path = Some(p.clone());
+                            self.sidecar_path = Some(p.with_file_name("ea9up.json"));
+                            // derive manifest from image name: ea9-<ver>-release.bin -> ea9-<ver>-manifest.json
+                            let manifest = p.file_name().and_then(|n| n.to_str()).and_then(|n| {
+                                n.strip_suffix("-release.bin")
+                                    .map(|v| p.with_file_name(format!("{v}-manifest.json")))
+                            })
+                            .filter(|m| m.exists())
+                            .or_else(|| {
+                                let m = p.with_file_name("manifest.json");
+                                m.exists().then_some(m)
+                            });
+                            self.manifest_path = manifest;
+                            self.load_sidecar();
+                        }
+                    }
+                    let label = match self.image_path.as_ref() {
+                        Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                        None => egui::RichText::new("(.bin)").weak(),
+                    };
+                    ui.label(label);
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.locked(), egui::Button::new(t!("pick_manifest")))
+                        .clicked()
+                    {
+                        if let Some(p) = pick_file("json", &["json"]) {
+                            log::info!("manifest picked: {}", p.display());
+                            self.manifest_path = Some(p);
+                        }
+                    }
+                    let label = match self.manifest_path.as_ref() {
+                        Some(p) => egui::RichText::new(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())),
+                        None => egui::RichText::new(t!("no_manifest")).weak(),
+                    };
+                    ui.label(label);
+                });
+                if self.manifest_path.is_none() {
+                    ui.label(egui::RichText::new(t!("manifest_hint")).weak().small());
+                }
             }
             match self.phase {
                 Phase::Working | Phase::Replug | Phase::Flashed => {
@@ -1416,12 +2029,17 @@ impl App {
                         round = s.idx + 1,
                         stage = if s.idx < 7 { "1" } else { "2" },
                         idle = s.idle,
-                        best = s.best,
+                        best = format!("{}mm", format_xpd_mm(s.best)),
                         score = s.best_score,
                         qual = qual
                     )
                 } else {
-                    t!("sweep_stale", focal = s.focal, round = s.idx + 1, best = s.best)
+                    t!(
+                        "sweep_stale",
+                        focal = s.focal,
+                        round = s.idx + 1,
+                        best = format!("{}mm", format_xpd_mm(s.best))
+                    )
                 };
                 ui.label(egui::RichText::new(line).small());
             }
@@ -1566,7 +2184,7 @@ impl App {
                                                                     row.name =
                                                                         e.name.to_string();
                                                                     row.xpd =
-                                                                        e.xpd.to_string();
+                                                                        format_xpd_mm(e.xpd);
                                                                     ui.memory_mut(|m| {
                                                                         m.close_popup()
                                                                     });
@@ -1649,11 +2267,17 @@ impl App {
                 self.last_error = None;
                 self.write_pass = false;
                 self.table_dirty = true;
+                log::info!("flash button clicked (web_image {})",
+                    if self.web_image.is_some() { "loaded" } else { "MISSING" });
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
-                self.cmd_tx
-                    .send(Command::FlashAndWrite { path, manifest, changes })
-                    .ok();
+                let image = self.web_image.clone();
+                let manifest_bytes = self.web_manifest.clone();
+                let cmd = Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes };
+                #[cfg(target_arch = "wasm32")]
+                send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.cmd_tx.send(cmd).ok();
                 ctx.request_repaint();
             }
         }
@@ -1709,7 +2333,13 @@ impl App {
             self.last_error = Some(t!("no_device_hint").to_string());
             return;
         };
-        let Ok(bytes) = std::fs::read(&image_path) else { return };
+        let bytes = match &self.web_image {
+            Some((_, b)) => b.clone(),
+            None => {
+                let Ok(bytes) = std::fs::read(&image_path) else { return };
+                bytes
+            }
+        };
         let mut entries = Vec::with_capacity(self.rows.len());
         let mut seen_avs: std::collections::HashSet<u16> = std::collections::HashSet::new();
         for (i, r) in self.rows.iter().enumerate() {
@@ -1757,10 +2387,15 @@ impl App {
             self.last_error = Some(e.to_string());
             return;
         }
-        self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
-        if self.last_error.is_none() {
-            log::info!("sidecar saved: {}", sc_path.display());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
+            if self.last_error.is_none() {
+                log::info!("sidecar saved: {}", sc_path.display());
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = sc_path; // no disk: the sidecar stays a desktop artifact
     }
 
     /// A row's effective cfg key: the dial code the flashed table entry
@@ -1856,13 +2491,9 @@ impl App {
             let av = avs[i];
             let xpd = row.xpd.trim();
             if !xpd.is_empty() {
-                match xpd.parse::<u16>() {
-                    Ok(v) if (200..=4095).contains(&v) => {
-                        changes.push(CfgChange::SetExitPupil { av, value: v });
-                    }
-                    _ => {
-                        return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i]));
-                    }
+                match parse_xpd_mm(xpd) {
+                    Some(v) => changes.push(CfgChange::SetExitPupil { av, value: v }),
+                    None => return Err(format!("{} ({})", t!("xpd_invalid"), STOPS[i])),
                 }
             } else if self
                 .device_journal
@@ -1880,6 +2511,27 @@ impl App {
 
 }
 
+
+#[cfg(test)]
+mod xpd_mm_tests {
+    use super::{format_xpd_mm, parse_xpd_mm};
+
+    #[test]
+    fn xpd_round_trips_between_mm_and_firmware_tenths() {
+        assert_eq!(format_xpd_mm(650), "65.0");
+        assert_eq!(format_xpd_mm(4095), "409.5");
+        assert_eq!(format_xpd_mm(200), "20.0");
+        assert_eq!(parse_xpd_mm("65"), Some(650));
+        assert_eq!(parse_xpd_mm("65.0"), Some(650));
+        assert_eq!(parse_xpd_mm("65.50"), Some(655));
+        assert_eq!(parse_xpd_mm("20.0"), Some(200));
+        assert_eq!(parse_xpd_mm("409.5"), Some(4095));
+        assert_eq!(parse_xpd_mm("19.9"), None);
+        assert_eq!(parse_xpd_mm("409.6"), None);
+        assert_eq!(parse_xpd_mm("65.55"), None);
+        assert_eq!(parse_xpd_mm("abc"), None);
+    }
+}
 
 #[cfg(test)]
 mod i18n_tests {

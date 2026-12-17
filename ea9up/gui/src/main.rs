@@ -4,12 +4,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clock;
 mod ui;
 
 use eframe::egui;
 use std::io::Write as _;
 rust_i18n::i18n!("locales");
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     init_logging();
     // eframe 0.29 + glow on Wayland flickers the desktop through the window;
@@ -50,6 +52,30 @@ fn main() {
 
 /// Default info; `--log-level <lvl>` (or `=lvl`) on the command line or the
 /// RUST_LOG env var overrides it.
+// wasm: std stderr is a no-op, so env_logger's output never reaches the
+// console -- mirror log records into console.info/warn/error instead
+#[cfg(target_arch = "wasm32")]
+fn init_logging() {
+    struct ConsoleLogger;
+    impl log::Log for ConsoleLogger {
+        fn enabled(&self, meta: &log::Metadata) -> bool {
+            meta.level() <= log::Level::Debug
+        }
+        fn log(&self, record: &log::Record) {
+            let line = format!("[{:5}] {}: {}", record.level(), record.target(), record.args());
+            match record.level() {
+                log::Level::Error => web_sys::console::error_1(&line.into()),
+                log::Level::Warn => web_sys::console::warn_1(&line.into()),
+                _ => web_sys::console::info_1(&line.into()),
+            }
+        }
+        fn flush(&self) {}
+    }
+    let _ = log::set_boxed_logger(Box::new(ConsoleLogger));
+    log::set_max_level(log::LevelFilter::Debug);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn init_logging() {
     let args: Vec<String> = std::env::args().collect();
     let mut level = None;
@@ -97,6 +123,8 @@ fn init_logging() {
             .unwrap_or("unknown panic");
         log::error!("panic at {loc}: {payload}");
     }));
+    // wasm has no SystemTime (buf.timestamp() would panic): plain format there
+    #[cfg(not(target_arch = "wasm32"))]
     b.format(|buf, rec| {
         let (file, line) = (
             rec.file().unwrap_or("?").trim_end_matches(".rs"),
@@ -109,8 +137,10 @@ fn init_logging() {
             rec.level(),
             rec.args()
         )
-    })
-    .init();
+    });
+    #[cfg(target_arch = "wasm32")]
+    b.format(|buf, rec| writeln!(buf, "[{:5}] {}", rec.level(), rec.args()));
+    b.init();
 }
 
 fn sys_locale_or_default() -> String {
@@ -124,6 +154,7 @@ fn sys_locale_or_default() -> String {
 /// OS theme detection: dark-light first (portal / registry / defaults),
 /// then gsettings directly -- X11 sessions without the portal report
 /// "light" even on a dark desktop.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn os_theme_is_dark() -> bool {
     if dark_light::detect() == dark_light::Mode::Dark {
@@ -141,6 +172,45 @@ fn os_theme_is_dark() -> bool {
         }
     }
     false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn os_theme_is_dark() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+        .map(|m| m.matches())
+        .unwrap_or(true)
+}
+
+// web entry: trunk calls wasm-bindgen's `start`
+// bin target needs a main for the wasm build; wasm-bindgen `start` is the real entry
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+fn web_main() {
+    use wasm_bindgen::JsCast;
+    init_logging();
+    rust_i18n::set_locale(&sys_locale_or_default());
+    wasm_bindgen_futures::spawn_local(async move {
+        let web_options = eframe::WebOptions::default();
+        eframe::WebRunner::new()
+            .start(
+                web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("ea9up-canvas"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+                    .expect("canvas #ea9up-canvas not found"),
+                web_options,
+                Box::new(|cc| {
+                    install_fonts(cc);
+                    Ok(Box::new(ui::App::new(cc)) as Box<dyn eframe::App>)
+                }),
+            )
+            .await
+            .expect("eframe web startup failed");
+    });
 }
 
 fn install_fonts(cc: &eframe::CreationContext<'_>) {

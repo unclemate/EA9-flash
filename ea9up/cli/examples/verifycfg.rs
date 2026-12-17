@@ -6,7 +6,7 @@ fn main() {
         for _ in 0..2 {
             let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("open");
             let mut p = ea9up_core::bootproto::BootProto::new(dev);
-            reads.push(p.dump(addr, 32).expect("dump"));
+            reads.push(ea9up_core::block_on(p.dump(addr, 32)).expect("dump"));
         }
         let same = reads[0] == reads[1];
         let hex = |d: &[u8]| d.iter().map(|&b| format!("{b:02x}")).collect::<String>();

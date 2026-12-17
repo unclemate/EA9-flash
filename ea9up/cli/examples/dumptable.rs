@@ -6,7 +6,7 @@ fn main() {
     println!("table at {off:#x} -> device {addr:#x}");
     let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("open");
     let mut p = ea9up_core::bootproto::BootProto::new(dev);
-    let t = p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27).expect("dump");
+    let t = ea9up_core::block_on(p.dump(addr, ea9up_core::lens_table::ENTRY_LEN * 27)).expect("dump");
     let sf = ea9up_core::lens_table::table_focals(&t).expect("parse");
     for (i, (av, f)) in sf.iter().enumerate() {
         if *f != ea9up_core::lens_table::FOCALS[i] || i == 8 || i == 14 {

@@ -35,19 +35,19 @@ pub struct DeviceState {
 /// Dump the cfg region.  A wedged device can answer with fabricated
 /// boot-protocol frames -- callers must not carry such a dump verbatim back
 /// to flash (see the CLI's --fresh); there is no in-band way to detect it.
-pub fn dump_cfg<T: Transport>(proto: &mut BootProto<T>) -> Result<[u8; 4096]> {
+pub async fn dump_cfg<T: Transport>(proto: &mut BootProto<T>) -> Result<[u8; 4096]> {
     let mut cfg = [0xFF; 4096];
-    cfg.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    cfg.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize).await?);
     Ok(cfg)
 }
 
-pub fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
-    let version = proto.check()?;
+pub async fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<DeviceState> {
+    let version = proto.check().await?;
     // cfg BEFORE the multi-second app dump: a large dump read leaves the
     // HID reply stream desynced and the cfg region then reads as stale
     // echo frames
-    let cfg = dump_cfg(proto)?;
-    let app = proto.dump(APP_BASE, APP_BYTES)?;
+    let cfg = dump_cfg(proto).await?;
+    let app = proto.dump(APP_BASE, APP_BYTES).await?;
     Ok(DeviceState { version, app, cfg })
 }
 
@@ -212,9 +212,42 @@ fn app_matches_installed(state: &DeviceState, app_for_flash: &[u8]) -> bool {
         .all(|&b| b == 0x00 || b == 0xFF)
 }
 
+/// The recovery bundle (original app + cfg) -- the documented recovery for
+/// any failure or power loss.  Callers must persist it BEFORE START.
+pub fn build_recovery_bundle(state: &DeviceState) -> Vec<u8> {
+    let mut bundle = state.app.clone();
+    bundle.extend_from_slice(&state.cfg);
+    bundle
+}
+
+/// Flash [app][pad][new_cfg] and return the recovery bundle bytes.  The
+/// caller must have persisted `build_recovery_bundle(state)` (or taken this
+/// return value to disk) BEFORE calling: nothing here touches the disk --
+/// the web backend holds the bundle in memory behind a download gate.
+pub async fn write_params_bare<T: Transport>(
+    proto: &mut BootProto<T>,
+    state: &DeviceState,
+    app_for_flash: &[u8],
+    new_cfg: &[u8; 4096],
+) -> Result<Vec<u8>> {
+    if !app_matches_installed(state, app_for_flash) {
+        return Err(Error::Refused(
+            "the supplied image does not match the installed firmware -- \
+             write-params flashes the image it runs on; use the flash \
+             command with a manifest to change firmware first"
+                .into(),
+        ));
+    }
+    let image = compose(app_for_flash, new_cfg)?;
+    let bundle = build_recovery_bundle(state);
+    proto.start(state.version).await?;
+    proto.stream(&image).await?;
+    Ok(bundle)
+}
+
 /// Save the bundle, then flash [app][pad][new_cfg].  The caller closes the
 /// device, asks the user to replug, reopens, and calls `verify_write`.
-pub fn write_params<T: Transport>(
+pub async fn write_params<T: Transport>(
     proto: &mut BootProto<T>,
     state: &DeviceState,
     app_for_flash: &[u8],
@@ -230,16 +263,14 @@ pub fn write_params<T: Transport>(
         ));
     }
     let image = compose(app_for_flash, new_cfg)?;
-    let mut bundle = state.app.clone();
-    bundle.extend_from_slice(&state.cfg);
     let bundle_path = bundle_dir.join("recovery.bin");
-    atomic_write(&bundle_path, &bundle)?;
-    proto.start(state.version)?;
-    proto.stream(&image)?;
+    atomic_write(&bundle_path, &build_recovery_bundle(state))?;
+    proto.start(state.version).await?;
+    proto.stream(&image).await?;
     Ok(bundle_path)
 }
 
-pub fn verify_write<T: Transport>(
+pub async fn verify_write<T: Transport>(
     proto: &mut BootProto<T>,
     expected_app: &[u8],
     expected_cfg_records: &[(u32, CfgValue)],
@@ -252,7 +283,7 @@ pub fn verify_write<T: Transport>(
     let mut done = 0usize;
     on_progress(0.0);
     let mut cfg_back = [0xFF; 4096];
-    cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize)?);
+    cfg_back.copy_from_slice(&proto.dump(CFG_BASE, CFG_LEN as usize).await?);
     done += CFG_LEN as usize;
     on_progress(done as f32 / total);
     // chunked app dump: progress per chunk (a single huge dump also risks
@@ -263,7 +294,7 @@ pub fn verify_write<T: Transport>(
     let mut off = 0u32;
     while off < want as u32 {
         let n = (want as u32 - off).min(CHUNK);
-        app.extend_from_slice(&proto.dump(APP_BASE + off, n as usize)?);
+        app.extend_from_slice(&proto.dump(APP_BASE + off, n as usize).await?);
         off += n;
         done += n as usize;
         on_progress(done as f32 / total);
@@ -325,7 +356,7 @@ pub fn verify_write<T: Transport>(
 /// (the debug image writes its trail there after boot).  The untouched
 /// tail is never read -- much faster than verify_write for images well
 /// below APP_MAX; full-window verification stays available via verify.
-pub fn verify_stream<T: Transport>(
+pub async fn verify_stream<T: Transport>(
     proto: &mut BootProto<T>,
     expected: &[u8],
     on_progress: &dyn Fn(f32),
@@ -340,7 +371,7 @@ pub fn verify_stream<T: Transport>(
     while off < want as u32 {
         let n = (want as u32 - off).min(CHUNK);
         log::info!("verify_stream: dumping chunk at {:#x} ({} bytes)", APP_BASE + off, n);
-        got.extend_from_slice(&proto.dump(APP_BASE + off, n as usize)?);
+        got.extend_from_slice(&proto.dump(APP_BASE + off, n as usize).await?);
         off += n;
         on_progress(off as f32 / want as f32);
     }

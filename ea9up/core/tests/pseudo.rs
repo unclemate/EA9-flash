@@ -104,3 +104,17 @@ fn manifest_loads_verifies_hash_and_matches_version() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&json_path);
 }
+
+#[test]
+fn manifest_from_bytes_verifies_hash_in_memory() {
+    use ea9up_core::pseudo::Manifest;
+    use sha2::{Digest, Sha256};
+    let mut app = valid_app(100);
+    app.extend_from_slice(&[0xFF; 4096]);
+    let hash = format!("{:x}", Sha256::digest(&app));
+    let m = Manifest::from_bytes(&format!(r#"{{"version": "1.9.0", "sha256": "{hash}"}}"#)).unwrap();
+    m.verify_hash_bytes(&app).unwrap();
+    let tampered = app.clone();
+    let bad = Manifest::from_bytes(&format!(r#"{{"version": "1.9.0", "sha256": "{}"}}"#, "0".repeat(64))).unwrap();
+    assert!(bad.verify_hash_bytes(&tampered).is_err());
+}

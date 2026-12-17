@@ -6,7 +6,7 @@ fn main() {
         let addr = ea9up_core::consts::CFG_BASE + (r as u32) * 256;
         let dev = ea9up_core::transport_hid::open(0x0483, 0x575A).expect("open");
         let mut p = ea9up_core::bootproto::BootProto::new(dev);
-        let row = p.dump(addr, 256).expect("dump");
+        let row = ea9up_core::block_on(p.dump(addr, 256)).expect("dump");
         drop(p);
         let mut b = [0xFF; 256];
         b.copy_from_slice(&row);

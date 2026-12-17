@@ -95,7 +95,7 @@ fn hid_err(e: hidapi::HidError) -> Error {
 }
 
 impl Transport for HidTransport {
-    fn send(&mut self, payload: &[u8]) -> Result<()> {
+    async fn send(&mut self, payload: &[u8]) -> Result<()> {
         // Unnumbered reports: the kernel strips the leading 0x00 report id.
         let mut buf = [0u8; 65];
         buf[1..1 + payload.len().min(64)]
@@ -107,7 +107,7 @@ impl Transport for HidTransport {
         Ok(())
     }
 
-    fn recv(&mut self, timeout_ms: u32) -> Result<[u8; 64]> {
+    async fn recv(&mut self, timeout_ms: u32) -> Result<[u8; 64]> {
         let mut buf = [0u8; 64];
         let n = self
             .dev

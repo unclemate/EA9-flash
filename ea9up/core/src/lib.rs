@@ -35,10 +35,17 @@ mod tests {
 }
 pub mod bootproto;
 pub mod transport;
+#[cfg(feature = "native-hid")]
 pub mod transport_hid;
+#[cfg(target_arch = "wasm32")]
+pub mod transport_web;
 pub mod cfg;
 pub mod pseudo;
 pub mod lens_db;
 pub mod lens_table;
 pub mod pipeline;
 pub mod sidecar;
+
+/// Native callers (cli, gui worker threads) drive the async protocol with
+/// this; the wasm build awaits futures natively instead.
+pub use futures_executor::block_on;
