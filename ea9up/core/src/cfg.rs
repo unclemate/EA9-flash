@@ -294,8 +294,8 @@ pub fn encode_row_pair(t: u32, v1: u32, v2: u32) -> [u8; ROW_BYTES] {
 
 /// The journal row, in the firmware's word layout (cfg_cal_put): 16 append
 /// slots of two u32 words {focal, value} from word 0, no type word, latest
-/// wins.  Manual writes are bounded to the firmware's table and value
-/// range -- the device clamps exit-pupil sweeps to 200..=4095.
+/// wins.  Manual writes accept any positive value; the device's own
+/// calibration sweeps clamp to 200..=4095.
 pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
     if entries.len() > 16 {
         return Err(Error::Refused(format!(
@@ -329,10 +329,9 @@ pub fn encode_calr(entries: &[(u16, u16)]) -> Result<[u8; ROW_BYTES]> {
                 focal
             )));
         }
-        if !(200..=4095).contains(&value) {
+        if value == 0 {
             return Err(Error::Refused(format!(
-                "exit-pupil value {} outside 200..4095",
-                value
+                "exit-pupil value must be positive (got {value})"
             )));
         }
     }

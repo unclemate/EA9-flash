@@ -167,11 +167,10 @@ fn journal_edit(out: &mut [u8; 4096], av: u16, value: Option<u16>) -> Result<()>
         false
     };
     // sanitize: entries a desynced write left behind (keys that are neither
-    // a plausible focal nor a dial av, or values outside 200..4095) are
-    // unreadable by the firmware and would fail encode_calr, blocking every
-    // legitimate rewrite
+    // a plausible focal nor a dial av, or zero values) are unreadable by the
+    // firmware and would fail encode_calr, blocking every legitimate rewrite
     let plausible = |k: u16| (10..=1000).contains(&k) || (4096..=7000).contains(&k);
-    entries.retain(|&(k, v)| plausible(k) && (200..=4095).contains(&v));
+    entries.retain(|&(k, v)| plausible(k) && v > 0);
     // latest entry for an av wins -- drop earlier ones so the rewritten row
     // stays small; a remove drops every one
     entries.retain(|&(f, _)| f != av);

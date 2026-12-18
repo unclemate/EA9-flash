@@ -114,9 +114,11 @@ fn a_tombstone_does_not_stop_the_scan_and_survives_a_rewrite() {
 }
 
 #[test]
-fn encode_calr_rejects_out_of_range_values_and_focals() {
+fn encode_calr_accepts_positive_values_and_rejects_zero_and_bad_focals() {
+    assert!(cfg::encode_calr(&[(50, 199)]).is_ok());
+    assert!(cfg::encode_calr(&[(50, 1)]).is_ok());
     assert!(matches!(
-        cfg::encode_calr(&[(50, 199)]),
+        cfg::encode_calr(&[(50, 0)]),
         Err(Error::Refused(_))
     ));
     assert!(matches!(
