@@ -12,14 +12,14 @@ use std::path::Path;
 
 pub const SCHEMA: u32 = 2;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sidecar {
     pub image_sha256: String,
     pub schema: u32,
     pub entries: Vec<SidecarEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidecarEntry {
     pub select_av: u16,
     pub focal_mm: u16,

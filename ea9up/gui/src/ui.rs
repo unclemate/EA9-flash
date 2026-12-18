@@ -211,43 +211,20 @@ fn stop_label(av: u16) -> String {
     String::new()
 }
 
-/// Exit-pupil values live in the firmware in tenths of a millimetre
-/// (200..=4095). The UI shows and accepts millimetres; these two helpers
-/// are the single conversion boundary.
+/// Exit-pupil values live in the firmware in tenths of a millimetre.
+/// The UI shows and accepts millimetres (any positive number); these two
+/// helpers are the single conversion boundary.
 fn format_xpd_mm(raw: u16) -> String {
     format!("{}.{}", raw / 10, raw % 10)
 }
 
 fn parse_xpd_mm(input: &str) -> Option<u16> {
-    let s = input.trim();
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((a, b)) => (a, b),
-        None => (s, ""),
-    };
-    if int_part.is_empty() && frac_part.is_empty() {
+    let mm: f64 = input.trim().parse().ok()?;
+    if !mm.is_finite() || mm <= 0.0 {
         return None;
     }
-    if !int_part.chars().all(|c| c.is_ascii_digit())
-        || !frac_part.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    let int = if int_part.is_empty() {
-        0
-    } else {
-        int_part.parse::<u32>().ok()?
-    };
-    let frac_trimmed = frac_part.trim_end_matches('0');
-    if frac_trimmed.len() > 1 {
-        return None; // only 0.1 mm steps exist in the firmware
-    }
-    let frac = if frac_trimmed.is_empty() {
-        0
-    } else {
-        frac_trimmed.parse::<u32>().ok()?
-    };
-    let raw = int.checked_mul(10)?.checked_add(frac)?;
-    if !(200..=4095).contains(&raw) {
+    let raw = (mm * 10.0).round();
+    if !(1.0..=u16::MAX as f64).contains(&raw) {
         return None;
     }
     Some(raw as u16)
@@ -265,6 +242,9 @@ pub enum Command {
         /// web: the picked image already in memory (native: None, read
         /// from `path`); sidecar patching has no disk on wasm
         image: Option<(String, Vec<u8>)>,
+        /// web: the sidecar built from the table rows (native: None, the
+        /// disk sidecar is applied inside patched_image)
+        sidecar: Option<Sidecar>,
         /// web: the picked manifest json in memory (native: None)
         manifest_bytes: Option<(String, Vec<u8>)> },
 }
@@ -403,6 +383,9 @@ pub struct App {
     web_image: Option<(String, Vec<u8>)>,
     web_manifest_slot: std::rc::Rc<std::cell::RefCell<Option<(String, Vec<u8>)>>>,
     web_manifest: Option<(String, Vec<u8>)>,
+    /// web: the sidecar built from the table rows at save_sidecar time
+    /// (no disk on wasm -- this is the only place it survives to flash)
+    web_sidecar: Option<Sidecar>,
     #[cfg(target_arch = "wasm32")]
     firmware_list_slot: std::rc::Rc<
         std::cell::RefCell<Option<std::result::Result<Vec<FirmwareEntry>, String>>>,
@@ -526,6 +509,7 @@ impl App {
             web_image: None,
             web_manifest_slot,
             web_manifest: None,
+            web_sidecar: None,
             #[cfg(target_arch = "wasm32")]
             firmware_list_slot,
             #[cfg(target_arch = "wasm32")]
@@ -1152,22 +1136,23 @@ async fn handle_command<D: Transport + 'static>(
                 }
             }
         },
-        Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes } => {
-            log::info!("flash command received (image {} bytes, manifest {})",
+        Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes } => {
+            log::info!("flash command received (image {} bytes, sidecar {}, manifest {})",
                 image.as_ref().map(|(_, b)| b.len()).unwrap_or(0),
+                sidecar.is_some(),
                 manifest_bytes.is_some());
             let _ = tx.send(Msg::Busy);
             // patch ONCE; both passes must see the patched image or the
             // write pass would re-flash the raw file over the patches
-            let patched = match image {
-                Some((name, bytes)) => patched_image_bytes(&bytes)
+            let patched = match &image {
+                Some((name, bytes)) => patched_image_bytes(bytes, sidecar.as_ref())
                     .map_err(|e| { log::warn!("web image {name}: {e}"); e }),
                 None => patched_image(&path),
             };
             match patched {
                 Err(e) => report(tx, &e),
                 Ok(patched) => {
-                    if let Err(e) = do_flash(&patched, &path, manifest.as_deref(), manifest_bytes.as_ref(), tx, open).await {
+                    if let Err(e) = do_flash(&patched, &path, image.as_ref().map(|(_, b)| b.as_slice()), manifest.as_deref(), manifest_bytes.as_ref(), tx, open).await {
                         report(tx, &e);
                         return;
                     }
@@ -1221,14 +1206,27 @@ fn patched_image(path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(patched)
 }
 
-/// web: same patching from in-memory bytes; the sidecar-from-disk pass has
-/// no filesystem on wasm, so picked images arrive unpatched by the sidecar.
-fn patched_image_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+/// web: same patching from in-memory bytes; the sidecar comes from the
+/// table rows (wasm has no disk), and must match the picked image's hash
+/// exactly like the native disk sidecar does.
+fn patched_image_bytes(bytes: &[u8], sc: Option<&Sidecar>) -> Result<Vec<u8>> {
     let is_pseudo = bytes.len() == ea9up_core::consts::APP_MAX + 4096;
+    let mut patched = bytes.to_vec();
     if !is_pseudo {
-        ea9up_core::pseudo::validate_app(bytes)?;
+        // structure before bytes: garbage must never reach the flash
+        ea9up_core::pseudo::validate_app(&patched)?;
+        if let Some(sc) = sc {
+            let hash = sha256(bytes);
+            let off = lens_table::locate(&patched)?;
+            if !sc.can_apply(&hash, bytes) {
+                return Err(Error::Refused(
+                    "sidecar does not match this image (hash/schema drift) -- edit the table again before flashing".into(),
+                ));
+            }
+            sc.apply(&mut patched, off)?;
+        }
     }
-    Ok(bytes.to_vec())
+    Ok(patched)
 }
 
 /// device flash address of the lens table: locate() it in the RAW image
@@ -1242,9 +1240,11 @@ fn table_addr(image_path: &std::path::Path) -> Option<u32> {
 async fn do_flash<D: Transport + 'static>(
     patched: &[u8],
     raw_path: &std::path::Path,
+    // web: the picked image BEFORE sidecar patching -- the manifest hash is
+    // bound to the raw bytes, so patching must not feed the hash check
+    web_raw: Option<&[u8]>,
     manifest_path: Option<&std::path::Path>,
-    // web: (name, json bytes); hash verifies against `patched` (the same
-    // bytes the user picked, before patching -- identical on web)
+    // web: (name, json bytes); native: read from `manifest_path`
     manifest_bytes: Option<&(String, Vec<u8>)>,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
@@ -1260,22 +1260,22 @@ async fn do_flash<D: Transport + 'static>(
         log::info!("flash: installed firmware {}.{}", v.0, v.1);
         v
     };
-    let manifest = match (manifest_path, manifest_bytes) {
+    let manifest = match (web_raw, manifest_path, manifest_bytes) {
         // web first: a picked manifest always carries bytes (its "path" is
         // just the display name, there is no disk to read)
-        (_, Some((_, mb))) => {
+        (Some(raw), _, Some((_, mb))) => {
             let text = String::from_utf8(mb.clone())
                 .map_err(|_| Error::BadImage("manifest json is not UTF-8".into()))?;
             let m = ea9up_core::pseudo::Manifest::from_bytes(&text)?;
-            m.verify_hash_bytes(patched)?;
+            m.verify_hash_bytes(raw)?;
             Some(m)
         }
-        (Some(mp), None) => {
+        (None, Some(mp), None) => {
             let m = ea9up_core::pseudo::Manifest::load(mp)?;
             m.verify_hash(raw_path)?;
             Some(m)
         }
-        (None, None) => None,
+        _ => None,
     };
     // GUI flash requires a manifest: it carries the START version triplet.
     let version = ea9up_core::pseudo::start_version(manifest.as_ref(), installed, false)?;
@@ -2050,6 +2050,10 @@ impl App {
             // any window height; taller windows just add whitespace.
             const TABLE_H: f32 = 250.0;
             let table_h = TABLE_H.max(120.0_f32);
+            // any edit invalidates the previous validation error; otherwise
+            // an error from a value the user already fixed/cleared stays
+            // pinned under the form until the next flash click
+            let edited = std::cell::Cell::new(false);
             egui_extras::TableBuilder::new(ui)
                 .id_salt("presets")
                 .vscroll(true)
@@ -2097,11 +2101,14 @@ impl App {
                                 ui.label(egui::RichText::new(&row.stop).weak());
                             });
                             r.col(|ui| {
-                                ui.add_enabled(
+                                let resp = ui.add_enabled(
                                     !locked,
                                     egui::TextEdit::singleline(&mut row.user_focal)
                                         .desired_width(70.0),
                                 );
+                                if resp.changed() {
+                                    edited.set(true);
+                                }
                             });
                             r.col(|ui| {
                                 // editable combo, built by hand: egui's own
@@ -2117,6 +2124,9 @@ impl App {
                                             egui::TextEdit::singleline(&mut row.name)
                                                 .desired_width(180.0_f32)
                                         );
+                                        if name_resp.changed() {
+                                            edited.set(true);
+                                        }
                                         let popup_id = ui.make_persistent_id(format!(
                                             "lens-pick-{}",
                                             row.stop
@@ -2185,6 +2195,7 @@ impl App {
                                                                         e.name.to_string();
                                                                     row.xpd =
                                                                         format_xpd_mm(e.xpd);
+                                                                    edited.set(true);
                                                                     ui.memory_mut(|m| {
                                                                         m.close_popup()
                                                                     });
@@ -2206,15 +2217,21 @@ impl App {
                                 });
                             });
                             r.col(|ui| {
-                                ui.add_enabled(
+                                let resp = ui.add_enabled(
                                     !locked,
                                     egui::TextEdit::singleline(&mut row.xpd)
                                         .desired_width(70.0),
                                 );
+                                if resp.changed() {
+                                    edited.set(true);
+                                }
                             });
                         });
                     }
                 });
+            if edited.get() {
+                self.last_error = None;
+            }
         });
     }
 
@@ -2250,6 +2267,13 @@ impl App {
             self.last_error = Some(t!("manifest_required").to_string());
             return;
         }
+        // rebuild the sidecar from the CURRENT rows: the confirm dialog is
+        // non-modal, so edits between "flash clicked" and "confirm" must
+        // not flash a sidecar captured at click time
+        self.save_sidecar();
+        if self.last_error.is_some() {
+            return;
+        }
         match self.collect_changes() {
             Err(e) => self.last_error = Some(e),
             Ok(mut changes) => {
@@ -2272,8 +2296,9 @@ impl App {
                 let path = self.image_path.clone().unwrap();
                 let manifest = self.manifest_path.clone();
                 let image = self.web_image.clone();
+                let sidecar = if image.is_some() { self.web_sidecar.clone() } else { None };
                 let manifest_bytes = self.web_manifest.clone();
-                let cmd = Command::FlashAndWrite { path, manifest, changes, image, manifest_bytes };
+                let cmd = Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes };
                 #[cfg(target_arch = "wasm32")]
                 send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2286,33 +2311,43 @@ impl App {
     fn load_sidecar(&mut self) {
         let Some(sc_path) = self.sidecar_path.clone() else { return };
         let Some(image_path) = self.image_path.clone() else { return };
-        let Ok(bytes) = std::fs::read(&image_path) else { return };
-        if let Ok(Some(sc)) = Sidecar::load(&sc_path) {
-            for (i, row) in self.rows.iter_mut().enumerate() {
-                if let Some(e) = sc.entries.get(i) {
-                    // never clobber a cell the user has edited: a name cell
-                    // counts as edited when non-empty, focal/stop when it
-                    // differs from the firmware default
-                    if row.name.trim().is_empty() {
-                        row.name = e.name.clone();
-                    }
-                    let focal_default = FOCALS[i].to_string();
-                    if row.user_focal.trim() == focal_default {
-                        row.user_focal = e
-                            .user_focal_mm
-                            .map(|f| f.to_string())
-                            .unwrap_or(focal_default);
-                    }
-                    let stop_default = stop_label(lens_table::select_av(FOCALS[i]));
-                    if row.stop.trim() == stop_default {
-                        row.stop = e
-                            .user_select_av
-                            .map(|av| stop_label(av))
-                            .unwrap_or(stop_default);
+        // wasm has no disk: no sidecar file exists, so seed the names from
+        // the in-memory image -- otherwise the blank rows would be patched
+        // over the image's real names at flash time
+        let bytes = if self.web_image.is_some() {
+            self.web_image.as_ref().unwrap().1.clone()
+        } else {
+            let Ok(bytes) = std::fs::read(&image_path) else { return };
+            bytes
+        };
+        if self.web_image.is_none() {
+            if let Ok(Some(sc)) = Sidecar::load(&sc_path) {
+                for (i, row) in self.rows.iter_mut().enumerate() {
+                    if let Some(e) = sc.entries.get(i) {
+                        // never clobber a cell the user has edited: a name cell
+                        // counts as edited when non-empty, focal/stop when it
+                        // differs from the firmware default
+                        if row.name.trim().is_empty() {
+                            row.name = e.name.clone();
+                        }
+                        let focal_default = FOCALS[i].to_string();
+                        if row.user_focal.trim() == focal_default {
+                            row.user_focal = e
+                                .user_focal_mm
+                                .map(|f| f.to_string())
+                                .unwrap_or(focal_default);
+                        }
+                        let stop_default = stop_label(lens_table::select_av(FOCALS[i]));
+                        if row.stop.trim() == stop_default {
+                            row.stop = e
+                                .user_select_av
+                                .map(|av| stop_label(av))
+                                .unwrap_or(stop_default);
+                        }
                     }
                 }
+                return;
             }
-            return;
         }
         // no sidecar: fall back to the image's own names
         if let Ok(off) = lens_table::locate(&bytes) {
@@ -2387,6 +2422,12 @@ impl App {
             self.last_error = Some(e.to_string());
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // no disk: keep the sidecar in memory so the flash pass can
+            // patch the in-memory image with it
+            self.web_sidecar = Some(sc);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.last_error = sc.save(&sc_path).err().map(|e| e.to_string());
@@ -2394,8 +2435,8 @@ impl App {
                 log::info!("sidecar saved: {}", sc_path.display());
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = sc_path; // no disk: the sidecar stays a desktop artifact
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = sc_path;
     }
 
     /// A row's effective cfg key: the dial code the flashed table entry
@@ -2526,9 +2567,12 @@ mod xpd_mm_tests {
         assert_eq!(parse_xpd_mm("65.50"), Some(655));
         assert_eq!(parse_xpd_mm("20.0"), Some(200));
         assert_eq!(parse_xpd_mm("409.5"), Some(4095));
-        assert_eq!(parse_xpd_mm("19.9"), None);
-        assert_eq!(parse_xpd_mm("409.6"), None);
-        assert_eq!(parse_xpd_mm("65.55"), None);
+        assert_eq!(parse_xpd_mm("19.9"), Some(199));
+        assert_eq!(parse_xpd_mm("0.5"), Some(5));
+        assert_eq!(parse_xpd_mm("65.56"), Some(656));
+        assert_eq!(parse_xpd_mm("500"), Some(5000));
+        assert_eq!(parse_xpd_mm("0"), None);
+        assert_eq!(parse_xpd_mm("-5"), None);
         assert_eq!(parse_xpd_mm("abc"), None);
     }
 }
