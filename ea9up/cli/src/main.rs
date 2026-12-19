@@ -349,7 +349,7 @@ fn cmd_write_params(args: &[String]) -> Result<()> {
     let mut changes = parse_changes(&args[1..])?;
     if changes.is_empty() {
         return Err(Error::Refused(
-            "write-params needs at least one change (--lens/--hw/--reset-cal/--exit-pupil/--name/--scale)"
+            "write-params needs at least one change (--lens/--hw/--reset-cal/--home/--exit-pupil/--name/--scale)"
                 .into(),
         ));
     }
@@ -514,6 +514,12 @@ fn parse_changes(args: &[String]) -> Result<Vec<CfgChange>> {
                 out.push(CfgChange::SetHw(hw));
             }
             "--reset-cal" => out.push(CfgChange::ResetCal),
+            "--home" => {
+                let v: u32 = value(args, &mut i, "--home")?
+                    .parse()
+                    .map_err(|_| Error::Refused("--home needs an absolute encoder count 1..=16383".into()))?;
+                out.push(CfgChange::SetHome(v));
+            }
             "--name" => {
                 let v = value(args, &mut i, "--name")?;
                 let (k, name) = v.split_once(':').ok_or_else(|| {
