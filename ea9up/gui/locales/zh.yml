@@ -92,3 +92,5 @@ recovery_saved_continue: "已保存，继续刷写"
 
 web_needs_chromium: "此浏览器不支持 WebHID"
 web_needs_chromium_body: "ea9up 网页版需要 Chrome / Edge（或其他 Chromium 内核浏览器）桌面版，并通过 HTTPS 访问。请换用受支持的浏览器后重试。"
+
+lens_fallback: "未加载 lens.json，使用内置镜头库"

@@ -93,3 +93,5 @@ recovery_saved_continue: "Saved -- continue flashing"
 
 web_needs_chromium: "This browser does not support WebHID"
 web_needs_chromium_body: "The ea9up web app needs desktop Chrome / Edge (or another Chromium-based browser) over HTTPS. Please switch to a supported browser and retry."
+
+lens_fallback: "lens.json not loaded -- built-in lens db in use"
