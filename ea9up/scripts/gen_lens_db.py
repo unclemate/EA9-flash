@@ -24,6 +24,12 @@ MANUAL = {
     "AF-S NIKKOR 120-300mm f/2.8E FL ED SR VR": 300,
 }
 
+# user-measured entries the source pages do not carry: (name, focal_mm,
+# exit-pupil mm).  Survive regeneration; merged into the same table.
+EXTRA = [
+    ("Voigtlander 35mm F1.2 VM II", 35, 65.0),
+]
+
 def fetch(url):
     r = subprocess.run(["curl", "-s", "--max-time", "60", url], capture_output=True, text=True, check=True)
     return r.stdout
@@ -136,6 +142,13 @@ def main():
                 dropped.append((name, mm, f"conflict {lenses[key]} vs {xpd}"))
                 continue
             lenses[key] = xpd
+
+    for name, f, mm in EXTRA:
+        xpd = round(mm * 10)
+        if not (XPD_MIN <= xpd <= XPD_MAX):
+            print(f"DROP extra: {name!r} xpd {xpd} out of range", file=sys.stderr)
+            continue
+        lenses[(name, f)] = xpd
 
     for name, mm, why in dropped:
         print(f"DROP: {name!r} mm={mm} ({why})", file=sys.stderr)
