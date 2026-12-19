@@ -55,6 +55,9 @@ pub async fn read_device<T: Transport>(proto: &mut BootProto<T>) -> Result<Devic
 pub enum CfgChange {
     SetLens(u8),
     SetHw(u32),
+    /// the absolute-encoder HOME (optical infinity), for recovery only:
+    /// the firmware normally maintains it itself
+    SetHome(u32),
     ResetCal,
     /// keyed by the slot's dial select_av (>4095): a slot keeps its
     /// calibration when the host patches its focal
@@ -107,6 +110,14 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                     )));
                 }
                 put_row(&mut out, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, v));
+            }
+            CfgChange::SetHome(v) => {
+                if v == 0 || v >= 16384 {
+                    return Err(Error::Refused(format!(
+                        "home {v} out of range (1..=16383, a 14-bit absolute encoder count)"
+                    )));
+                }
+                put_row(&mut out, cfg::SLOT_HOME, &cfg::encode_row_u32(cfg::T_HOME, v));
             }
             CfgChange::ResetCal => {
                 // program a zero first word -- cfg_clear's trick (no erase):

@@ -100,6 +100,7 @@ pub fn decode_journal_row(row: &[u8; ROW_BYTES]) -> CfgValue {
 /// The fixed slot assignment (src/cfg.h): rows 0 unused (an old HOME),
 /// 1 LENS, 2 HOME, 3 HW, 4 CAL (sweep in flight), 5 CALR (journal).
 pub const SLOT_LENS: usize = 1;
+pub const SLOT_HOME: usize = 2;
 pub const SLOT_HW: usize = 3;
 pub const SLOT_CAL: usize = 4;
 pub const SLOT_CALR: usize = 5;
