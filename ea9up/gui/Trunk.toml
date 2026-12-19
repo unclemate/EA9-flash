@@ -1,6 +1,10 @@
 [build]
 rustflags = ["--cfg=web_sys_unstable_apis"]
 
+# lens.json is shipped beside index.html via a rel="copy-file" link in
+# index.html (trunk replaces dist after post_build hooks, so a hook copy
+# would be overwritten)
+
 # trunk >= 0.18 dropped `cargo_path` and spawns `cargo` from PATH.  This
 # machine's /usr/bin/cargo (Arch package) has no wasm32 std, so the rustup
 # toolchain bin must come first:

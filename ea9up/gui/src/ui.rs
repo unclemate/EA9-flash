@@ -416,6 +416,11 @@ pub struct App {
     /// click that OPENED it must not immediately close it
     scale_help_settled: bool,
     last_error: Option<String>,
+    /// effective lens db (builtin or the sibling lens.json override)
+    lens_list: Vec<lens_db::LensEntry>,
+    /// startup lens.json load result: shown once as a note when it failed
+    lens_load_slot: std::rc::Rc<std::cell::RefCell<Option<std::result::Result<usize, String>>>>,
+    lens_note: Option<String>,
     rows: Vec<RowEdit>,
     sidecar_path: Option<PathBuf>,
     image_path: Option<PathBuf>,
@@ -499,6 +504,35 @@ impl App {
         };
         #[cfg(target_arch = "wasm32")]
         let firmware_load_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        // lens db: sibling lens.json overrides the builtin copy; the slot
+        // carries the load result for one update() frame
+        let lens_load_slot = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            #[cfg(target_arch = "wasm32")]
+            {
+                let task_slot = slot.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let res = match fetch_text("lens.json").await {
+                        Ok(text) => lens_db::set_override(&text).map_err(|e| e.to_string()),
+                        Err(e) => Err(format!("lens.json: {e}")),
+                    };
+                    *task_slot.borrow_mut() = Some(res);
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let res = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| {
+                        let path = p.with_file_name("lens.json");
+                        std::fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                            .and_then(|t| lens_db::set_override(&t).map_err(|e| e.to_string()))
+                    });
+                *slot.borrow_mut() = Some(res);
+            }
+            slot
+        };
         let rows = FOCALS
             .iter()
             .map(|f| RowEdit { user_focal: f.to_string(), stop: stop_label(lens_table::select_av(*f)), name: String::new(), xpd: String::new(), scale: String::new() })
@@ -533,6 +567,9 @@ impl App {
             only_with_data: false,
             scale_help_settled: false,
             last_error: None,
+            lens_list: lens_db::lenses(),
+            lens_load_slot,
+            lens_note: None,
             rows,
             sidecar_path: None,
             image_path: None,
@@ -1516,6 +1553,17 @@ impl eframe::App for App {
             self.web_image = Some((name, bytes));
             self.load_sidecar();
         }
+        let lens_load_res = self.lens_load_slot.borrow_mut().take();
+        if let Some(res) = lens_load_res {
+            match res {
+                Ok(n) => log::info!("lens.json override loaded: {n} entries"),
+                Err(e) => {
+                    log::warn!("lens db fallback to builtin: {e}");
+                    self.lens_note = Some(t!("lens_fallback").to_string());
+                }
+            }
+            self.lens_list = lens_db::lenses();
+        }
         #[cfg(target_arch = "wasm32")]
         self.poll_firmware_slots();
         self.try_msg();
@@ -1877,6 +1925,9 @@ impl App {
                 }
                 _ => {}
             }
+            if let Some(note) = &self.lens_note {
+                ui.label(egui::RichText::new(note).weak());
+            }
             if let Some(err) = &self.last_error {
                 ui.add_space(8.0);
                 ui.colored_label(
@@ -1976,6 +2027,7 @@ impl App {
     }
 
     fn params_section(&mut self, ui: &mut egui::Ui) {
+        let lens_list = self.lens_list.clone();
         let dark = self.dark;
         card(ui, dark, |ui| {
             ui.label(egui::RichText::new(t!("params_section").to_uppercase()).small().weak());
@@ -2168,7 +2220,7 @@ impl App {
                                                                 .ok();
                                                             let q =
                                                                 row.name.trim().to_lowercase();
-                                                            for e in lens_db::LENSES.iter() {
+                                                            for e in lens_list.iter() {
                                                                 if focal != Some(e.focal_mm) {
                                                                     continue;
                                                                 }
