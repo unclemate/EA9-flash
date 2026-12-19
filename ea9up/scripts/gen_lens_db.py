@@ -14,12 +14,15 @@ MAX_NAME = 63
 XPD_MIN, XPD_MAX = 200, 4095
 
 # rows the focal-extraction heuristics cannot settle: name -> focal_mm
-# rows the focal-extraction heuristics cannot settle: name -> focal_mm
 # (single-value zooms: the source measures at the long end)
 MANUAL = {
     "Zoom-Nikkor ED 4.5/50-300": 300,
     "Nikon Series E 3.5/75-150": 150,
     "Zoom-Nikkor 3.5/50-135": 135,
+    # names as of the 2026-12 page redesign ("A-Bmm f/x.x" format)
+    "Nikon Series E 75-150mm f/3.5": 150,
+    "Zoom-Nikkor 50-135mm f/3.5": 135,
+    "Zoom-Nikkor ED 50-300mm f/4.5": 300,
     "Soligor AF Zoom 19-35mm 1:3.5-4.5 MC": 35,
     "AF-S NIKKOR 120-300mm f/2.8E FL ED SR VR": 300,
 }
@@ -131,7 +134,9 @@ def main():
     dropped = []
     lenses = {}
     for name, mm in rows:
-        focals = extract(name) or ([float(MANUAL[name])] if name in MANUAL else [])
+        # MANUAL wins: the f/x.x fallback regex can misfire on new-format
+        # zoom names ("Nikon Series E 75-150mm f/3.5" -> 3.5)
+        focals = ([float(MANUAL[name])] if name in MANUAL else []) or extract(name)
         if not focals:
             dropped.append((name, mm, "no focal"))
             continue

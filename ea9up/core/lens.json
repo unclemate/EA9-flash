@@ -1,20 +1,5 @@
 [
  {
-  "name": "Nikon Series E 75-150mm f/3.5",
-  "focal_mm": 3,
-  "xpd": 960
- },
- {
-  "name": "Zoom-Nikkor 50-135mm f/3.5",
-  "focal_mm": 3,
-  "xpd": 930
- },
- {
-  "name": "Zoom-Nikkor ED 50-300mm f/4.5",
-  "focal_mm": 4,
-  "xpd": 1085
- },
- {
   "name": "AF-S Fisheye-Nikkor 8–15mm 1:3.5–4.5E ED @ 8mm",
   "focal_mm": 8,
   "xpd": 661
@@ -1080,9 +1065,19 @@
   "xpd": 835
  },
  {
+  "name": "Zoom-Nikkor 50-135mm f/3.5",
+  "focal_mm": 135,
+  "xpd": 930
+ },
+ {
   "name": "Irix 150mm f/2.8 Macro 1:1",
   "focal_mm": 150,
   "xpd": 585
+ },
+ {
+  "name": "Nikon Series E 75-150mm f/3.5",
+  "focal_mm": 150,
+  "xpd": 960
  },
  {
   "name": "Zenzanon 150mm f/3.5",
@@ -1233,6 +1228,11 @@
   "name": "Tamron AF 100-300mm 1:5-6.3 (186D) @ 300mm",
   "focal_mm": 300,
   "xpd": 853
+ },
+ {
+  "name": "Zoom-Nikkor ED 50-300mm f/4.5",
+  "focal_mm": 300,
+  "xpd": 1085
  },
  {
   "name": "AF-S Nikkor 180-400mm f/4E TC1.4 FL ED VR",

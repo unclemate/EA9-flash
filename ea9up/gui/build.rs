@@ -9,6 +9,20 @@ fn main() {
     println!("cargo:rerun-if-changed=locales/zh.yml");
     println!("cargo:rerun-if-changed=locales/en.yml");
     println!("cargo:rerun-if-changed=assets/font-chars.txt");
+    println!("cargo:rerun-if-changed=../core/lens.json");
+
+    // ship lens.json beside the exe (target/<profile>/) so the GUI finds
+    // its override file at startup
+    {
+        let src = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("../core/lens.json");
+        // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out: four levels up
+        // is target/<profile>/
+        let dst = std::path::Path::new(&std::env::var("OUT_DIR").unwrap())
+            .join("../../../../lens.json");
+        std::fs::copy(&src, &dst)
+            .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", src.display(), dst.display()));
+    }
 
     let texts: Vec<String> = ["locales/zh.yml", "locales/en.yml"]
         .iter()
