@@ -74,6 +74,7 @@ pub static LENSES: &[LensEntry] = &[
     LensEntry { name: "Soligor AF Zoom 19-35mm 1:3.5-4.5 MC", focal_mm: 35, xpd: 621 },
     LensEntry { name: "Tamron 17-35mm f/2.8-4 Di OSD (A037) @ 35mm", focal_mm: 35, xpd: 1707 },
     LensEntry { name: "Tamron SP 35mm f/1.4 Di USD (F045)", focal_mm: 35, xpd: 788 },
+    LensEntry { name: "Voigtlander 35mm F1.2 VM II", focal_mm: 35, xpd: 650 },
     LensEntry { name: "W-Nikkor 1:1.8 f=3.5cm", focal_mm: 35, xpd: 379 },
     LensEntry { name: "W-Nikkor 1:2.5 f=3.5cm", focal_mm: 35, xpd: 353 },
     LensEntry { name: "W-Nikkor 1:3.5 f=3.5cm", focal_mm: 35, xpd: 351 },
