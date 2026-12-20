@@ -1704,7 +1704,24 @@ impl eframe::App for App {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (want_w, want);
+        if self.content_h > 0.0 {
+            // web: shrink the canvas CSS height to the content so the
+            // ResizeObserver re-fits the GL buffer (mirrors the desktop
+            // InnerSize auto-fit loop)
+            if let Some(canvas) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("ea9up-canvas"))
+            {
+                let h = format!("{want}px");
+                let cur = canvas.get_attribute("style").unwrap_or_default();
+                if !cur.contains(&h) {
+                    let _ = canvas.set_attribute(
+                        "style",
+                        &format!("width:100%;height:{h};display:block;outline:none;"),
+                    );
+                }
+            }
+        }
     }
 }
 
