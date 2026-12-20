@@ -2099,26 +2099,43 @@ impl App {
                             .desired_width(220.0_f32),
                     );
                     let name = self.lib_name.trim().to_string();
-                    let save = ui.add_enabled(
-                        !name.is_empty(),
-                        egui::Button::new(egui::RichText::new(t!("lib_save")).color(egui::Color32::WHITE))
-                            .fill(ACCENT),
-                    );
+                    let has_rows = crate::library::rows_to_preset(&self.rows, self.hw_sel)
+                        .rows
+                        .len()
+                        > 0;
+                    let tip = if has_rows {
+                        String::new()
+                    } else {
+                        t!("lib_table_empty").to_string()
+                    };
+                    let save = ui
+                        .add_enabled(
+                            !name.is_empty() && has_rows,
+                            egui::Button::new(egui::RichText::new(t!("lib_save")).color(egui::Color32::WHITE))
+                                .fill(ACCENT),
+                        )
+                        .on_hover_text(&tip);
                     if (save.clicked() || resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                         && !name.is_empty()
                     {
-                        match crate::library::valid_preset_name(&name) {
+                        let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
+                        if preset.rows.is_empty() {
+                            // belt and suspenders: the button is disabled, but
+                            // Enter keying must not save an empty table either
+                            self.lib_note = Some(t!("lib_table_empty").to_string());
+                        } else {
+                            match crate::library::valid_preset_name(&name) {
                             Err(_) => self.lib_note = Some(t!("lib_name_invalid").to_string()),
                             Ok(name) => {
-                                let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
                                 lib.insert(name, preset);
                                 match crate::library::save_library(&lib) {
                                     Ok(()) => {
                                         self.lib_note = Some(t!("lib_saved").to_string());
                                         self.show_lib = false;
                                     }
-                                    Err(e) => {
-                                        self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e))
+                                        Err(e) => {
+                                            self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e))
+                                        }
                                     }
                                 }
                             }

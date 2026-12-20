@@ -96,13 +96,14 @@ web_needs_chromium_body: "ea9up 网页版需要 Chrome / Edge（或其他 Chromi
 
 lens_fallback: "未加载 lens.json，使用内置镜头库"
 
-params_lib: "参数库"
+params_lib: "参数预设库"
 lib_name_ph: "预设名称"
 lib_save: "存入"
 lib_load: "载入"
 lib_delete_confirm: "确认删？"
 lib_delete: "删"
 lib_empty: "暂无保存的参数"
+lib_table_empty: "参数表为空，没有可保存的内容"
 lib_slots: "档"
 lib_saved: "已存入浏览器缓存。注意：清除浏览器缓存/站点数据会丢失预设。"
 lib_name_invalid: "名称仅支持英文、数字和符号（界面字库不含中文）"
