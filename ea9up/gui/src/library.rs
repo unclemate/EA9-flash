@@ -313,3 +313,33 @@ mod refix_tests {
         assert!(rows_to_preset(&rows, 2).rows.is_empty());
     }
 }
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn name_validation() {
+        assert!(super::valid_preset_name("库1").is_err());
+        assert!(super::valid_preset_name("v3 lens").is_ok());
+        assert!(super::valid_preset_name("a-1_2.3").is_ok());
+        assert!(super::valid_preset_name("  ").is_err());
+        assert!(super::valid_preset_name("").is_err());
+        let long = "x".repeat(41);
+        assert!(super::valid_preset_name(&long).is_err());
+    }
+}
+
+/// Preset names are rendered with the subset font (no CJK glyphs), so
+/// restrict to printable ASCII; trim + length-cap here.
+pub fn valid_preset_name(name: &str) -> Result<String, String> {
+    let t = name.trim();
+    if t.is_empty() {
+        return Err("empty".into());
+    }
+    if t.chars().any(|c| !c.is_ascii() || !c.is_ascii_graphic() && c != ' ') {
+        return Err("charset".into());
+    }
+    if t.chars().count() > 40 {
+        return Err("length".into());
+    }
+    Ok(t.to_string())
+}

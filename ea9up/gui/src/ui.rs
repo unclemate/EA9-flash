@@ -2089,12 +2089,22 @@ impl App {
                         .add_enabled(!name.is_empty(), egui::Button::new(t!("lib_save")))
                         .clicked()
                     {
-                        let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
-                        lib.insert(name, preset);
-                        self.lib_note = Some(match crate::library::save_library(&lib) {
-                            Ok(()) => t!("lib_saved").to_string(),
-                            Err(e) => t!("lib_save_failed").replace("{{err}}", &e),
-                        });
+                        match crate::library::valid_preset_name(&name) {
+                            Err(_) => self.lib_note = Some(t!("lib_name_invalid").to_string()),
+                            Ok(name) => {
+                                let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
+                                lib.insert(name, preset);
+                                match crate::library::save_library(&lib) {
+                                    Ok(()) => {
+                                        self.lib_note = Some(t!("lib_saved").to_string());
+                                        self.show_lib = false;
+                                    }
+                                    Err(e) => {
+                                        self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e))
+                                    }
+                                }
+                            }
+                        }
                     }
                 });
                 if let Some(note) = &self.lib_note {
@@ -2144,6 +2154,7 @@ impl App {
                     // after the table has been replaced
                     self.last_error = None;
                     self.lib_note = Some(t!("lib_load_done").replace("{{name}}", &n));
+                    self.show_lib = false;
                 }
             }
         }
