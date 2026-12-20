@@ -2082,21 +2082,30 @@ impl App {
                 self.lib_del_arm = None;
             }
         }
-        let win = egui::Window::new(t!("params_lib"))
+        let dark = self.dark;
+        let note = self.lib_note.clone();
+        let win = egui::Window::new(egui::RichText::new(t!("params_lib")).strong())
             .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
+            .default_width(360.0_f32)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
+                ui.set_min_width(330.0_f32);
+                // save row: input grows, accent primary button
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_name)
                             .hint_text(t!("lib_name_ph"))
-                            .desired_width(160.0_f32),
+                            .desired_width(220.0_f32),
                     );
                     let name = self.lib_name.trim().to_string();
-                    if ui
-                        .add_enabled(!name.is_empty(), egui::Button::new(t!("lib_save")))
-                        .clicked()
+                    let save = ui.add_enabled(
+                        !name.is_empty(),
+                        egui::Button::new(egui::RichText::new(t!("lib_save")).color(egui::Color32::WHITE))
+                            .fill(ACCENT),
+                    );
+                    if (save.clicked() || resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        && !name.is_empty()
                     {
                         match crate::library::valid_preset_name(&name) {
                             Err(_) => self.lib_note = Some(t!("lib_name_invalid").to_string()),
@@ -2116,39 +2125,86 @@ impl App {
                         }
                     }
                 });
-                if let Some(note) = &self.lib_note {
-                    ui.label(egui::RichText::new(note).weak().small());
+                // status note
+                if let Some(note) = &note {
+                    let err = note.contains(&t!("lib_save_failed").to_string()) || note.contains(&t!("lib_name_invalid").to_string());
+                    ui.label(
+                        egui::RichText::new(note)
+                            .small()
+                            .color(if err { status_err(dark) } else { status_ok(dark) }),
+                    );
                 }
                 ui.separator();
                 if lib.is_empty() {
-                    ui.label(t!("lib_empty"));
-                }
-                for (name, p) in lib.iter() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{name} · {} {}", p.rows.len(), t!("lib_slots")));
-                        if ui
-                            .add_enabled(!locked, egui::Button::new(t!("lib_load")))
-                            .clicked()
-                        {
-                            do_load = Some(name.clone());
-                        }
-                        let armed = self.lib_del_arm.as_deref() == Some(name.as_str());
-                        if ui
-                            .small_button(if armed {
-                                egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
-                            } else {
-                                egui::RichText::new(t!("lib_delete"))
-                            })
-                            .clicked()
-                        {
-                            if armed {
-                                do_del = Some(name.clone());
-                            } else {
-                                self.lib_del_arm = Some(name.clone());
-                            }
-                        }
+                    ui.add_space(8.0_f32);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(t!("lib_empty")).weak().small());
                     });
+                    ui.add_space(8.0_f32);
                 }
+                egui::ScrollArea::vertical().max_height(240.0_f32).show_rows(
+                    ui,
+                    30.0_f32,
+                    lib.len(),
+                    |ui, range| {
+                        for i in range {
+                            let (name, p) = lib.iter().nth(i).unwrap();
+                            let armed = self.lib_del_arm.as_deref() == Some(name.as_str());
+                            // card-like row: preset name strong, slot count weak, actions right
+                            // match the WINDOW's visuals (may differ from the
+                            // app-level dark flag), so rows never invert
+                            let v = &ui.visuals().clone();
+                            egui::Frame::none()
+                                .fill(v.faint_bg_color)
+                                .stroke(if armed {
+                                    egui::Stroke::new(1.0_f32, egui::Color32::RED)
+                                } else {
+                                    v.widgets.inactive.bg_stroke
+                                })
+                                .rounding(6.0_f32)
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(306.0_f32);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(name).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!("{} {}", p.rows.len(), t!("lib_slots")))
+                                                .weak()
+                                                .small(),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui
+                                                .small_button(if armed {
+                                                    egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
+                                                } else {
+                                                    egui::RichText::new(t!("lib_delete")).weak()
+                                                })
+                                                .clicked()
+                                            {
+                                                if armed {
+                                                    do_del = Some(name.clone());
+                                                } else {
+                                                    self.lib_del_arm = Some(name.clone());
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    egui::Button::new(
+                                                        egui::RichText::new(t!("lib_load")).color(ACCENT),
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                do_load = Some(name.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0_f32);
+                        }
+                    },
+                );
             });
         // click outside closes (same pattern as the about window)
         let clicked = ctx.input(|i| i.pointer.any_click());
