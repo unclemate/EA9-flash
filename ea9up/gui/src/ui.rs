@@ -2114,7 +2114,7 @@ impl App {
         }
         if let Some(n) = do_load {
             if let Some(p) = lib.get(&n).cloned() {
-                crate::library::apply_preset(p, &mut self.rows, &mut self.hw_sel);
+                crate::library::apply_preset(&p, &mut self.rows, &mut self.hw_sel);
                 self.hw_edited = true;
                 self.lib_note = Some(t!("lib_load_done", name = n).to_string());
             }
