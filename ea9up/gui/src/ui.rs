@@ -2112,15 +2112,16 @@ impl App {
                     } else {
                         t!("lib_table_empty").to_string()
                     };
+                    let name_ok = crate::library::valid_preset_name(&name).is_ok();
                     let save = ui
                         .add_enabled(
-                            !name.is_empty() && has_rows,
+                            name_ok && has_rows,
                             egui::Button::new(egui::RichText::new(t!("lib_save")).color(egui::Color32::WHITE))
                                 .fill(ACCENT),
                         )
                         .on_hover_text(&tip);
                     if (save.clicked() || resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        && !name.is_empty()
+                        && crate::library::valid_preset_name(&name).is_ok() && has_rows
                     {
                         let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
                         if preset.rows.is_empty() {
