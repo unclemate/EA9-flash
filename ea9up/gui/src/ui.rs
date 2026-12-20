@@ -200,7 +200,7 @@ const STOPS: [&str; 27] = [
 /// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
 /// Nominal labels only: the raw AV grid value 2^(n/6) would show 3.66
 /// for f/3.5 and 28.5 for f/29.
-fn stop_label(av: u16) -> String {
+pub(crate) fn stop_label(av: u16) -> String {
     for s in STOPS {
         if let Ok(f) = s.trim_start_matches("f/").parse::<f64>() {
             if lens_table::av_from_f_number(f) == av {
@@ -281,11 +281,11 @@ pub enum Msg {
 }
 
 pub struct RowEdit {
-    user_focal: String,
-    stop: String,
-    name: String,
-    xpd: String,
-    scale: String,
+    pub(crate) user_focal: String,
+    pub(crate) stop: String,
+    pub(crate) name: String,
+    pub(crate) xpd: String,
+    pub(crate) scale: String,
 }
 
 enum Phase {

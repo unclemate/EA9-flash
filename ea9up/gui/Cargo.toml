@@ -17,6 +17,7 @@ sha2 = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = "0.4"
 env_logger = "0.11"
+serde_json = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ea9up-core = { path = "../core", features = ["native-hid"] }
@@ -35,4 +36,3 @@ web-sys = { version = "0.3", features = [
     "Response",
 ] }
 js-sys = "0.3"
-serde_json = "1"
