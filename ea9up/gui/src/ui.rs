@@ -2066,7 +2066,7 @@ impl App {
         let mut lib = match crate::library::load_library() {
             Ok(l) => l,
             Err(e) => {
-                self.lib_note = Some(t!("lib_save_failed", err = e).to_string());
+                self.lib_note = Some(t!("lib_save_failed", "err" => e).to_string());
                 return;
             }
         };
@@ -2093,7 +2093,7 @@ impl App {
                         lib.insert(name, preset);
                         self.lib_note = Some(match crate::library::save_library(&lib) {
                             Ok(()) => t!("lib_saved").to_string(),
-                            Err(e) => t!("lib_save_failed", err = e).to_string(),
+                            Err(e) => t!("lib_save_failed", "err" => e).to_string(),
                         });
                     }
                 });
@@ -2132,7 +2132,7 @@ impl App {
         if let Some(n) = do_del {
             lib.remove(&n);
             if let Err(e) = crate::library::save_library(&lib) {
-                self.lib_note = Some(t!("lib_save_failed", err = e).to_string());
+                self.lib_note = Some(t!("lib_save_failed", "err" => e).to_string());
             }
         }
         if let Some(n) = do_load {
@@ -2143,7 +2143,7 @@ impl App {
                     // a stale validation error must not block the next flash
                     // after the table has been replaced
                     self.last_error = None;
-                    self.lib_note = Some(t!("lib_load_done", name = n).to_string());
+                    self.lib_note = Some(t!("lib_load_done", "name" => n).to_string());
                 }
             }
         }
@@ -2209,20 +2209,20 @@ impl App {
                     };
                     t!(
                         "sweep_status",
-                        focal = s.focal,
-                        round = s.idx + 1,
-                        stage = if s.idx < 7 { "1" } else { "2" },
-                        idle = s.idle,
-                        best = format!("{}mm", format_xpd_mm(s.best)),
-                        score = s.best_score,
-                        qual = qual
+                        "focal" => s.focal,
+                        "round" => s.idx + 1,
+                        "stage" => if s.idx < 7 { "1" } else { "2" },
+                        "idle" => s.idle,
+                        "best" => format!("{}mm", format_xpd_mm(s.best)),
+                        "score" => s.best_score,
+                        "qual" => qual
                     )
                 } else {
                     t!(
                         "sweep_stale",
-                        focal = s.focal,
-                        round = s.idx + 1,
-                        best = format!("{}mm", format_xpd_mm(s.best))
+                        "focal" => s.focal,
+                        "round" => s.idx + 1,
+                        "best" => format!("{}mm", format_xpd_mm(s.best))
                     )
                 };
                 ui.label(egui::RichText::new(line).small());
@@ -2585,7 +2585,7 @@ impl App {
             let eff_av = user_select_av.unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
             if seen_avs.contains(&eff_av) {
                 self.last_error =
-                    Some(t!("av_duplicate", stop = if r.stop.trim().is_empty() { STOPS[i].to_string() } else { r.stop.trim().to_string() }).to_string());
+                    Some(t!("av_duplicate", "stop" => if r.stop.trim().is_empty() { STOPS[i].to_string() } else { r.stop.trim().to_string() }).to_string());
                 return;
             }
             seen_avs.insert(eff_av);
@@ -2665,7 +2665,7 @@ impl App {
                 } else {
                     r.stop.trim().to_string()
                 };
-                return Err(t!("av_duplicate", stop = stop).to_string());
+                return Err(t!("av_duplicate", "stop" => stop).to_string());
             }
             eff_avs.push(eff_av);
         }
@@ -2839,7 +2839,7 @@ fn localize_error(raw: &str) -> String {
         return t!("err_active_cal").to_string();
     }
     if raw.contains("does not survive") || raw.contains("Verify") || raw.contains("flash write failed") {
-        return t!("recovery_hint", path = "/tmp/ea9up-recovery/recovery.bin").to_string();
+        return t!("recovery_hint", "path" => "/tmp/ea9up-recovery/recovery.bin").to_string();
     }
     if raw.contains("does not match this image") {
         return t!("err_sidecar_drift").to_string();
