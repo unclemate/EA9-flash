@@ -467,6 +467,8 @@ pub struct App {
     /// wasm params-library popup state (fields exist on native too; the
     /// button/window are wasm-only)
     show_lib: bool,
+    /// guards the click that opens the popup from closing it instantly
+    lib_just_opened: bool,
     lib_name: String,
     lib_note: Option<String>,
     /// cached about-dialog logo, keyed by glyph variant
@@ -600,6 +602,7 @@ impl App {
             dark: true,
             show_about: false,
             show_lib: false,
+            lib_just_opened: false,
             lib_name: String::new(),
             lib_note: None,
             logo_tex: None,
@@ -2070,7 +2073,7 @@ impl App {
         let locked = self.locked();
         let mut do_load: Option<String> = None;
         let mut do_del: Option<String> = None;
-        egui::Window::new(t!("params_lib"))
+        let win = egui::Window::new(t!("params_lib"))
             .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
             .resizable(false)
             .collapsible(false)
@@ -2116,6 +2119,16 @@ impl App {
                     });
                 }
             });
+        // click outside closes (same pattern as the about window)
+        let clicked = ctx.input(|i| i.pointer.any_click());
+        let pos = ctx.input(|i| i.pointer.interact_pos());
+        let outside = win
+            .map(|w| pos.map(|p| w.response.rect.contains(p)) != Some(true))
+            .unwrap_or(false);
+        let just_opened = std::mem::take(&mut self.lib_just_opened);
+        if clicked && outside && !just_opened {
+            self.show_lib = false;
+        }
         if let Some(n) = do_del {
             lib.remove(&n);
             if let Err(e) = crate::library::save_library(&lib) {
@@ -2169,6 +2182,8 @@ impl App {
                         .clicked()
                     {
                         self.show_lib = !self.show_lib;
+                        // the click that opens must not immediately close
+                        self.lib_just_opened = true;
                     }
                     if ui
                         .add_enabled(
