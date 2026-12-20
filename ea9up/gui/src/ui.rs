@@ -2191,11 +2191,13 @@ impl App {
                                         );
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             if ui
-                                                .small_button(if armed {
-                                                    egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
-                                                } else {
-                                                    egui::RichText::new(t!("lib_delete")).weak()
-                                                })
+                                                .add(
+                                                    egui::Button::new(if armed {
+                                                        egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
+                                                    } else {
+                                                        egui::RichText::new(t!("lib_delete")).weak()
+                                                    }),
+                                                )
                                                 .clicked()
                                             {
                                                 if armed {
