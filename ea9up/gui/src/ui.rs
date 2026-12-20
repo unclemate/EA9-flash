@@ -2060,7 +2060,14 @@ impl App {
         if !self.show_lib {
             return;
         }
-        let mut lib = crate::library::load_library();
+        let mut lib = match crate::library::load_library() {
+            Ok(l) => l,
+            Err(e) => {
+                self.lib_note = Some(t!("lib_save_failed", err = e).to_string());
+                return;
+            }
+        };
+        let locked = self.locked();
         let mut do_load: Option<String> = None;
         let mut do_del: Option<String> = None;
         egui::Window::new(t!("params_lib"))
@@ -2097,7 +2104,10 @@ impl App {
                 for (name, p) in lib.iter() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{name} · {} {}", p.rows.len(), t!("lib_slots")));
-                        if ui.small_button(t!("lib_load")).clicked() {
+                        if ui
+                            .add_enabled(!locked, egui::Button::new(t!("lib_load")))
+                            .clicked()
+                        {
                             do_load = Some(name.clone());
                         }
                         if ui.small_button(t!("lib_delete")).clicked() {
@@ -2117,6 +2127,9 @@ impl App {
                 if let Some(p) = lib.get(&n).cloned() {
                     crate::library::apply_preset(&p, &mut self.rows, &mut self.hw_sel);
                     self.hw_edited = true;
+                    // a stale validation error must not block the next flash
+                    // after the table has been replaced
+                    self.last_error = None;
                     self.lib_note = Some(t!("lib_load_done", name = n).to_string());
                 }
             }

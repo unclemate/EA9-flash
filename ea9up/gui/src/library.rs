@@ -26,8 +26,14 @@ pub struct Preset {
 }
 
 
-fn row_has_data(r: &crate::ui::RowEdit) -> bool {
-    !(r.name.trim().is_empty() && r.xpd.trim().is_empty() && r.scale.trim().is_empty())
+fn row_has_data(r: &crate::ui::RowEdit, i: usize) -> bool {
+    let focal_default = FOCALS[i].to_string();
+    let stop_default = crate::ui::stop_label(lens_table::select_av(FOCALS[i]));
+    !r.name.trim().is_empty()
+        || !r.xpd.trim().is_empty()
+        || !r.scale.trim().is_empty()
+        || r.user_focal.trim() != focal_default
+        || r.stop.trim() != stop_default
 }
 
 pub fn rows_to_preset(rows: &[crate::ui::RowEdit], hw_sel: u32) -> Preset {
@@ -36,7 +42,7 @@ pub fn rows_to_preset(rows: &[crate::ui::RowEdit], hw_sel: u32) -> Preset {
         rows: rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| row_has_data(r))
+            .filter(|(i, r)| row_has_data(r, *i))
             .map(|(i, r)| StoredRow {
                 idx: i,
                 stop: r.stop.clone(),
@@ -130,16 +136,19 @@ pub fn library_from_json(v: &serde_json::Value) -> BTreeMap<String, Preset> {
     out
 }
 
+/// Read errors (e.g. privacy mode) are surfaced to the caller, not swallowed.
 #[cfg(target_arch = "wasm32")]
-pub fn load_library() -> BTreeMap<String, Preset> {
-    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
-        return BTreeMap::new();
-    };
+pub fn load_library() -> Result<BTreeMap<String, Preset>, String> {
+    let storage = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .ok_or_else(|| "localStorage unavailable".to_string())?;
     match storage.get_item(LS_KEY) {
-        Ok(Some(text)) => serde_json::from_str::<serde_json::Value>(&text)
-            .map(|v| library_from_json(&v))
-            .unwrap_or_default(),
-        _ => BTreeMap::new(),
+        Ok(Some(text)) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) => Ok(library_from_json(&v)),
+            Err(e) => Err(format!("library json: {e}")),
+        },
+        Ok(None) => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("localStorage read failed: {e:?}")),
     }
 }
 
@@ -158,7 +167,7 @@ pub fn save_library(map: &BTreeMap<String, Preset>) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn default_rows() -> Vec<crate::ui::RowEdit> {
+    pub(super) fn default_rows() -> Vec<crate::ui::RowEdit> {
         FOCALS
             .iter()
             .map(|f| crate::ui::RowEdit {
@@ -271,5 +280,36 @@ mod fix_tests {
             "hw": {"hw_sel": 7, "rows": []},
         }));
         assert!(lib.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod refix_tests {
+    use super::tests::default_rows;
+    use super::*;
+
+    #[test]
+    fn focal_only_edit_is_persisted() {
+        let mut rows = default_rows();
+        rows[0].user_focal = "50".into();
+        let p = rows_to_preset(&rows, 2);
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].idx, 0);
+        assert_eq!(p.rows[0].user_focal, "50");
+    }
+
+    #[test]
+    fn stop_only_edit_is_persisted() {
+        let mut rows = default_rows();
+        rows[1].stop = "8".into();
+        let p = rows_to_preset(&rows, 2);
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].idx, 1);
+    }
+
+    #[test]
+    fn untouched_rows_still_filtered() {
+        let rows = default_rows();
+        assert!(rows_to_preset(&rows, 2).rows.is_empty());
     }
 }
