@@ -2064,6 +2064,10 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     fn presets_window(&mut self, ctx: &egui::Context) {
         if !self.show_lib {
+            // closed: the pending name has no reason to survive a reopen
+            if !self.lib_name.is_empty() {
+                self.lib_name.clear();
+            }
             return;
         }
         let mut lib = match crate::library::load_library() {
