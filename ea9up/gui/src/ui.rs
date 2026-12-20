@@ -469,6 +469,8 @@ pub struct App {
     show_lib: bool,
     /// guards the click that opens the popup from closing it instantly
     lib_just_opened: bool,
+    /// armed for a second-click delete confirmation
+    lib_del_arm: Option<String>,
     lib_name: String,
     lib_note: Option<String>,
     /// cached about-dialog logo, keyed by glyph variant
@@ -603,6 +605,7 @@ impl App {
             show_about: false,
             show_lib: false,
             lib_just_opened: false,
+            lib_del_arm: None,
             lib_name: String::new(),
             lib_note: None,
             logo_tex: None,
@@ -2073,6 +2076,12 @@ impl App {
         let locked = self.locked();
         let mut do_load: Option<String> = None;
         let mut do_del: Option<String> = None;
+        // disarm when the armed preset is gone
+        if let Some(a) = &self.lib_del_arm {
+            if !lib.contains_key(a) {
+                self.lib_del_arm = None;
+            }
+        }
         let win = egui::Window::new(t!("params_lib"))
             .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
             .resizable(false)
@@ -2123,8 +2132,20 @@ impl App {
                         {
                             do_load = Some(name.clone());
                         }
-                        if ui.small_button(t!("lib_delete")).clicked() {
-                            do_del = Some(name.clone());
+                        let armed = self.lib_del_arm.as_deref() == Some(name.as_str());
+                        if ui
+                            .small_button(if armed {
+                                egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
+                            } else {
+                                egui::RichText::new(t!("lib_delete"))
+                            })
+                            .clicked()
+                        {
+                            if armed {
+                                do_del = Some(name.clone());
+                            } else {
+                                self.lib_del_arm = Some(name.clone());
+                            }
                         }
                     });
                 }
@@ -2138,9 +2159,11 @@ impl App {
         let just_opened = std::mem::take(&mut self.lib_just_opened);
         if clicked && outside && !just_opened {
             self.show_lib = false;
+            self.lib_del_arm = None;
         }
         if let Some(n) = do_del {
             lib.remove(&n);
+            self.lib_del_arm = None;
             if let Err(e) = crate::library::save_library(&lib) {
                 self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e));
             }
