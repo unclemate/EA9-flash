@@ -200,7 +200,7 @@ const STOPS: [&str; 27] = [
 /// The dial stop as a UI-facing f-number string, e.g. "2.8" for f/2.8.
 /// Nominal labels only: the raw AV grid value 2^(n/6) would show 3.66
 /// for f/3.5 and 28.5 for f/29.
-fn stop_label(av: u16) -> String {
+pub(crate) fn stop_label(av: u16) -> String {
     for s in STOPS {
         if let Ok(f) = s.trim_start_matches("f/").parse::<f64>() {
             if lens_table::av_from_f_number(f) == av {
@@ -281,11 +281,11 @@ pub enum Msg {
 }
 
 pub struct RowEdit {
-    user_focal: String,
-    stop: String,
-    name: String,
-    xpd: String,
-    scale: String,
+    pub(crate) user_focal: String,
+    pub(crate) stop: String,
+    pub(crate) name: String,
+    pub(crate) xpd: String,
+    pub(crate) scale: String,
 }
 
 enum Phase {
@@ -464,6 +464,15 @@ pub struct App {
     lang_zh: bool,
     dark: bool,
     show_about: bool,
+    /// wasm params-library popup state (fields exist on native too; the
+    /// button/window are wasm-only)
+    show_lib: bool,
+    /// guards the click that opens the popup from closing it instantly
+    lib_just_opened: bool,
+    /// armed for a second-click delete confirmation
+    lib_del_arm: Option<String>,
+    lib_name: String,
+    lib_note: Option<String>,
     /// cached about-dialog logo, keyed by glyph variant
     logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
@@ -594,6 +603,11 @@ impl App {
             lang_zh: true,
             dark: true,
             show_about: false,
+            show_lib: false,
+            lib_just_opened: false,
+            lib_del_arm: None,
+            lib_name: String::new(),
+            lib_note: None,
             logo_tex: None,
             poll_at: 0.0,
             content_h: 0.0,
@@ -1667,6 +1681,8 @@ impl eframe::App for App {
                 self.show_about = false;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        self.presets_window(ctx);
 
         egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32).fill(ctx.style().visuals.panel_fill)).show(ctx, |ui| {
             // no ScrollArea: it culls off-viewport layout, so min_rect would
@@ -2043,6 +2059,211 @@ impl App {
         }
     }
 
+    /// wasm-only params library popup: save/load/delete named presets in
+    /// localStorage. Device readings still overwrite the table on connect.
+    #[cfg(target_arch = "wasm32")]
+    fn presets_window(&mut self, ctx: &egui::Context) {
+        if !self.show_lib {
+            // closed: the pending name has no reason to survive a reopen
+            if !self.lib_name.is_empty() {
+                self.lib_name.clear();
+            }
+            return;
+        }
+        let mut lib = match crate::library::load_library() {
+            Ok(l) => l,
+            Err(e) => {
+                self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e));
+                return;
+            }
+        };
+        let locked = self.locked();
+        let mut do_load: Option<String> = None;
+        let mut do_del: Option<String> = None;
+        // disarm when the armed preset is gone
+        if let Some(a) = &self.lib_del_arm {
+            if !lib.contains_key(a) {
+                self.lib_del_arm = None;
+            }
+        }
+        let dark = self.dark;
+        let note = self.lib_note.clone();
+        let win = egui::Window::new(egui::RichText::new(t!("params_lib")).strong())
+            .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
+            .default_width(360.0_f32)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(330.0_f32);
+                // save row: input grows, accent primary button
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.lib_name)
+                            .hint_text(egui::RichText::new(t!("lib_name_ph")).color(egui::Color32::GRAY))
+                            .desired_width(220.0_f32),
+                    );
+                    let name = self.lib_name.trim().to_string();
+                    let has_rows = crate::library::rows_to_preset(&self.rows, self.hw_sel)
+                        .rows
+                        .len()
+                        > 0;
+                    let tip = if has_rows {
+                        String::new()
+                    } else {
+                        t!("lib_table_empty").to_string()
+                    };
+                    let name_ok = crate::library::valid_preset_name(&name).is_ok();
+                    let save = ui
+                        .add_enabled(
+                            name_ok && has_rows,
+                            egui::Button::new(egui::RichText::new(t!("lib_save")).color(egui::Color32::WHITE))
+                                .fill(ACCENT),
+                        )
+                        .on_hover_text(&tip);
+                    if (save.clicked() || resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        && crate::library::valid_preset_name(&name).is_ok() && has_rows
+                    {
+                        let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
+                        if preset.rows.is_empty() {
+                            // belt and suspenders: the button is disabled, but
+                            // Enter keying must not save an empty table either
+                            self.lib_note = Some(t!("lib_table_empty").to_string());
+                        } else {
+                            match crate::library::valid_preset_name(&name) {
+                            Err(_) => self.lib_note = Some(t!("lib_name_invalid").to_string()),
+                            Ok(name) => {
+                                lib.insert(name, preset);
+                                match crate::library::save_library(&lib) {
+                                    Ok(()) => {
+                                        self.lib_note = Some(t!("lib_saved").to_string());
+                                        self.lib_name.clear();
+                                        self.show_lib = false;
+                                    }
+                                        Err(e) => {
+                                            self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                // status note
+                if let Some(note) = &note {
+                    let err = note.contains(&t!("lib_save_failed").to_string()) || note.contains(&t!("lib_name_invalid").to_string());
+                    ui.label(
+                        egui::RichText::new(note)
+                            .small()
+                            .color(if err { status_err(dark) } else { status_ok(dark) }),
+                    );
+                }
+                ui.separator();
+                if lib.is_empty() {
+                    ui.add_space(8.0_f32);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(t!("lib_empty")).weak().small());
+                    });
+                    ui.add_space(8.0_f32);
+                }
+                egui::ScrollArea::vertical().max_height(240.0_f32).show_rows(
+                    ui,
+                    30.0_f32,
+                    lib.len(),
+                    |ui, range| {
+                        for i in range {
+                            let (name, p) = lib.iter().nth(i).unwrap();
+                            let armed = self.lib_del_arm.as_deref() == Some(name.as_str());
+                            // card-like row: preset name strong, slot count weak, actions right
+                            // match the WINDOW's visuals (may differ from the
+                            // app-level dark flag), so rows never invert
+                            let v = &ui.visuals().clone();
+                            egui::Frame::none()
+                                .fill(v.faint_bg_color)
+                                .stroke(if armed {
+                                    egui::Stroke::new(1.0_f32, egui::Color32::RED)
+                                } else {
+                                    v.widgets.inactive.bg_stroke
+                                })
+                                .rounding(6.0_f32)
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(306.0_f32);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(name).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!("{} {}", p.rows.len(), t!("lib_slots")))
+                                                .weak()
+                                                .small(),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(if armed {
+                                                        egui::RichText::new(t!("lib_delete_confirm")).color(egui::Color32::RED)
+                                                    } else {
+                                                        egui::RichText::new(t!("lib_delete")).weak()
+                                                    }),
+                                                )
+                                                .clicked()
+                                            {
+                                                if armed {
+                                                    do_del = Some(name.clone());
+                                                } else {
+                                                    self.lib_del_arm = Some(name.clone());
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !locked,
+                                                    egui::Button::new(
+                                                        egui::RichText::new(t!("lib_load")).color(ACCENT),
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                do_load = Some(name.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0_f32);
+                        }
+                    },
+                );
+            });
+        // click outside closes (same pattern as the about window)
+        let clicked = ctx.input(|i| i.pointer.any_click());
+        let pos = ctx.input(|i| i.pointer.interact_pos());
+        let outside = win
+            .map(|w| pos.map(|p| w.response.rect.contains(p)) != Some(true))
+            .unwrap_or(false);
+        let just_opened = std::mem::take(&mut self.lib_just_opened);
+        if clicked && outside && !just_opened {
+            self.show_lib = false;
+            self.lib_del_arm = None;
+        }
+        if let Some(n) = do_del {
+            lib.remove(&n);
+            self.lib_del_arm = None;
+            if let Err(e) = crate::library::save_library(&lib) {
+                self.lib_note = Some(t!("lib_save_failed").replace("{{err}}", &e));
+            }
+        }
+        if let Some(n) = do_load {
+            if !self.locked() {
+                if let Some(p) = lib.get(&n).cloned() {
+                    crate::library::apply_preset(&p, &mut self.rows, &mut self.hw_sel);
+                    self.hw_edited = true;
+                    // a stale validation error must not block the next flash
+                    // after the table has been replaced
+                    self.last_error = None;
+                    self.lib_note = Some(t!("lib_load_done").replace("{{name}}", &n));
+                    self.show_lib = false;
+                }
+            }
+        }
+    }
+
     fn params_section(&mut self, ui: &mut egui::Ui) {
         let lens_list = self.lens_list.clone();
         let dark = self.dark;
@@ -2070,6 +2291,15 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(target_arch = "wasm32")]
+                    if ui
+                        .add_enabled(!locked, egui::Button::new(t!("params_lib")))
+                        .clicked()
+                    {
+                        self.show_lib = !self.show_lib;
+                        // the click that opens must not immediately close
+                        self.lib_just_opened = true;
+                    }
                     if ui
                         .add_enabled(
                             any_data,
@@ -2092,23 +2322,19 @@ impl App {
                     } else {
                         t!("sweep_unqualified")
                     };
-                    t!(
-                        "sweep_status",
-                        focal = s.focal,
-                        round = s.idx + 1,
-                        stage = if s.idx < 7 { "1" } else { "2" },
-                        idle = s.idle,
-                        best = format!("{}mm", format_xpd_mm(s.best)),
-                        score = s.best_score,
-                        qual = qual
-                    )
+                    t!("sweep_status")
+                        .replace("{{focal}}", &s.focal.to_string())
+                        .replace("{{round}}", &(s.idx + 1).to_string())
+                        .replace("{{stage}}", if s.idx < 7 { "1" } else { "2" })
+                        .replace("{{idle}}", &s.idle.to_string())
+                        .replace("{{best}}", &format!("{}mm", format_xpd_mm(s.best)))
+                        .replace("{{score}}", &s.best_score.to_string())
+                        .replace("{{qual}}", &qual)
                 } else {
-                    t!(
-                        "sweep_stale",
-                        focal = s.focal,
-                        round = s.idx + 1,
-                        best = format!("{}mm", format_xpd_mm(s.best))
-                    )
+                    t!("sweep_stale")
+                        .replace("{{focal}}", &s.focal.to_string())
+                        .replace("{{round}}", &(s.idx + 1).to_string())
+                        .replace("{{best}}", &format!("{}mm", format_xpd_mm(s.best)))
                 };
                 ui.label(egui::RichText::new(line).small());
             }
@@ -2470,7 +2696,7 @@ impl App {
             let eff_av = user_select_av.unwrap_or_else(|| lens_table::select_av(FOCALS[i]));
             if seen_avs.contains(&eff_av) {
                 self.last_error =
-                    Some(t!("av_duplicate", stop = if r.stop.trim().is_empty() { STOPS[i].to_string() } else { r.stop.trim().to_string() }).to_string());
+                    Some(t!("av_duplicate").replace("{{stop}}", if r.stop.trim().is_empty() { STOPS[i] } else { r.stop.trim() }));
                 return;
             }
             seen_avs.insert(eff_av);
@@ -2550,7 +2776,7 @@ impl App {
                 } else {
                     r.stop.trim().to_string()
                 };
-                return Err(t!("av_duplicate", stop = stop).to_string());
+                return Err(t!("av_duplicate").replace("{{stop}}", &stop));
             }
             eff_avs.push(eff_av);
         }
@@ -2724,7 +2950,7 @@ fn localize_error(raw: &str) -> String {
         return t!("err_active_cal").to_string();
     }
     if raw.contains("does not survive") || raw.contains("Verify") || raw.contains("flash write failed") {
-        return t!("recovery_hint", path = "/tmp/ea9up-recovery/recovery.bin").to_string();
+        return t!("recovery_hint").replace("{{path}}", "/tmp/ea9up-recovery/recovery.bin");
     }
     if raw.contains("does not match this image") {
         return t!("err_sidecar_drift").to_string();
