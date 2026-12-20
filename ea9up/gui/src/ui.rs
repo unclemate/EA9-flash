@@ -2099,7 +2099,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_name)
-                            .hint_text(t!("lib_name_ph"))
+                            .hint_text(egui::RichText::new(t!("lib_name_ph")).color(egui::Color32::GRAY))
                             .desired_width(220.0_f32),
                     );
                     let name = self.lib_name.trim().to_string();
