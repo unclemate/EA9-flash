@@ -464,6 +464,11 @@ pub struct App {
     lang_zh: bool,
     dark: bool,
     show_about: bool,
+    /// wasm params-library popup state (fields exist on native too; the
+    /// button/window are wasm-only)
+    show_lib: bool,
+    lib_name: String,
+    lib_note: Option<String>,
     /// cached about-dialog logo, keyed by glyph variant
     logo_tex: Option<(bool, egui::TextureHandle)>,
     /// next auto-rescan deadline: while idle and no device, poll once a
@@ -594,6 +599,9 @@ impl App {
             lang_zh: true,
             dark: true,
             show_about: false,
+            show_lib: false,
+            lib_name: String::new(),
+            lib_note: None,
             logo_tex: None,
             poll_at: 0.0,
             content_h: 0.0,
@@ -1667,6 +1675,8 @@ impl eframe::App for App {
                 self.show_about = false;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        self.presets_window(ctx);
 
         egui::CentralPanel::default().frame(egui::Frame::none().outer_margin(16.0_f32).fill(ctx.style().visuals.panel_fill)).show(ctx, |ui| {
             // no ScrollArea: it culls off-viewport layout, so min_rect would
@@ -2043,6 +2053,74 @@ impl App {
         }
     }
 
+    /// wasm-only params library popup: save/load/delete named presets in
+    /// localStorage. Device readings still overwrite the table on connect.
+    #[cfg(target_arch = "wasm32")]
+    fn presets_window(&mut self, ctx: &egui::Context) {
+        if !self.show_lib {
+            return;
+        }
+        let mut lib = crate::library::load_library();
+        let mut do_load: Option<String> = None;
+        let mut do_del: Option<String> = None;
+        egui::Window::new(t!("params_lib"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.lib_name)
+                            .hint_text(t!("lib_name_ph"))
+                            .desired_width(160.0_f32),
+                    );
+                    let name = self.lib_name.trim().to_string();
+                    if ui
+                        .add_enabled(!name.is_empty(), egui::Button::new(t!("lib_save")))
+                        .clicked()
+                    {
+                        let preset = crate::library::rows_to_preset(&self.rows, self.hw_sel);
+                        lib.insert(name, preset);
+                        self.lib_note = Some(match crate::library::save_library(&lib) {
+                            Ok(()) => t!("lib_saved").to_string(),
+                            Err(e) => t!("lib_save_failed", err = e).to_string(),
+                        });
+                    }
+                });
+                if let Some(note) = &self.lib_note {
+                    ui.label(egui::RichText::new(note).weak().small());
+                }
+                ui.separator();
+                if lib.is_empty() {
+                    ui.label(t!("lib_empty"));
+                }
+                for (name, p) in lib.iter() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{name} · {} {}", p.rows.len(), t!("lib_slots")));
+                        if ui.small_button(t!("lib_load")).clicked() {
+                            do_load = Some(name.clone());
+                        }
+                        if ui.small_button(t!("lib_delete")).clicked() {
+                            do_del = Some(name.clone());
+                        }
+                    });
+                }
+            });
+        if let Some(n) = do_del {
+            lib.remove(&n);
+            if let Err(e) = crate::library::save_library(&lib) {
+                self.lib_note = Some(t!("lib_save_failed", err = e).to_string());
+            }
+        }
+        if let Some(n) = do_load {
+            if let Some(p) = lib.get(&n).cloned() {
+                crate::library::apply_preset(p, &mut self.rows, &mut self.hw_sel);
+                self.hw_edited = true;
+                self.lib_note = Some(t!("lib_load_done", name = n).to_string());
+            }
+        }
+    }
+
     fn params_section(&mut self, ui: &mut egui::Ui) {
         let lens_list = self.lens_list.clone();
         let dark = self.dark;
@@ -2070,6 +2148,10 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(target_arch = "wasm32")]
+                    if ui.small_button(t!("params_lib")).clicked() {
+                        self.show_lib = !self.show_lib;
+                    }
                     if ui
                         .add_enabled(
                             any_data,
