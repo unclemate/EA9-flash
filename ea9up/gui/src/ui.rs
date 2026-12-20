@@ -2131,6 +2131,7 @@ impl App {
                                 match crate::library::save_library(&lib) {
                                     Ok(()) => {
                                         self.lib_note = Some(t!("lib_saved").to_string());
+                                        self.lib_name.clear();
                                         self.show_lib = false;
                                     }
                                         Err(e) => {

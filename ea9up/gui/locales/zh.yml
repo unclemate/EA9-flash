@@ -97,7 +97,7 @@ web_needs_chromium_body: "ea9up 网页版需要 Chrome / Edge（或其他 Chromi
 lens_fallback: "未加载 lens.json，使用内置镜头库"
 
 params_lib: "参数预设库"
-lib_name_ph: "预设名称"
+lib_name_ph: "名称（英文/数字/符号）"
 lib_save: "存入"
 lib_load: "载入"
 lib_delete_confirm: "确认删？"

@@ -98,7 +98,7 @@ web_needs_chromium_body: "The ea9up web app needs desktop Chrome / Edge (or anot
 lens_fallback: "lens.json not loaded -- built-in lens db in use"
 
 params_lib: "Presets"
-lib_name_ph: "Preset name"
+lib_name_ph: "Name (ASCII only)"
 lib_save: "Save"
 lib_load: "Load"
 lib_delete_confirm: "Sure?"
