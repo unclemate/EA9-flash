@@ -88,15 +88,17 @@ pub fn library_to_json(map: &BTreeMap<String, Preset>) -> serde_json::Value {
     serde_json::Value::Object(obj)
 }
 
-/// Top-level parse failure -> empty library; one broken preset is skipped,
-/// the rest survive.
+/// Top-level parse failure -> empty library; one broken preset is skipped
+/// whole (missing/invalid rows or any bad row), the rest survive.
 pub fn library_from_json(v: &serde_json::Value) -> BTreeMap<String, Preset> {
     let mut out = BTreeMap::new();
     let Some(obj) = v.as_object() else { return out };
     for (name, pv) in obj {
-        let Some(hw_sel) = pv.get("hw_sel").and_then(|x| x.as_u64()) else { continue };
-        let mut rows = Vec::new();
-        for rv in pv.get("rows").and_then(|x| x.as_array()).unwrap_or(&Vec::new()) {
+        let Some(hw_sel) = pv.get("hw_sel").and_then(|x| x.as_u64()).filter(|h| *h == 1 || *h == 2) else { continue };
+        let Some(rows_json) = pv.get("rows").and_then(|x| x.as_array()) else { continue };
+        let mut rows = Vec::with_capacity(rows_json.len());
+        let mut ok = true;
+        for rv in rows_json {
             let (Some(idx), Some(stop), Some(user_focal), Some(name), Some(xpd), Some(scale)) = (
                 rv.get("idx").and_then(|x| x.as_u64()),
                 rv.get("stop").and_then(|x| x.as_str()),
@@ -105,10 +107,15 @@ pub fn library_from_json(v: &serde_json::Value) -> BTreeMap<String, Preset> {
                 rv.get("xpd").and_then(|x| x.as_str()),
                 rv.get("scale").and_then(|x| x.as_str()),
             ) else {
-                continue;
+                ok = false;
+                break;
+            };
+            let Some(idx) = rv.get("idx").and_then(|x| x.as_u64()).filter(|i| *i < FOCALS.len() as u64).map(|i| i as usize) else {
+                ok = false;
+                break;
             };
             rows.push(StoredRow {
-                idx: idx as usize,
+                idx,
                 stop: stop.into(),
                 user_focal: user_focal.into(),
                 name: name.into(),
@@ -116,7 +123,9 @@ pub fn library_from_json(v: &serde_json::Value) -> BTreeMap<String, Preset> {
                 scale: scale.into(),
             });
         }
-        out.insert(name.clone(), Preset { hw_sel: hw_sel as u32, rows });
+        if ok {
+            out.insert(name.clone(), Preset { hw_sel: hw_sel as u32, rows });
+        }
     }
     out
 }
@@ -225,5 +234,42 @@ mod tests {
         // out-of-range idx is ignored, no panic
         let bad = Preset { hw_sel: 2, rows: vec![StoredRow { idx: 99, stop: String::new(), user_focal: String::new(), name: "x".into(), xpd: String::new(), scale: String::new() }] };
         apply_preset(&bad, &mut rows, &mut hw);
+    }
+}
+
+#[cfg(test)]
+mod fix_tests {
+    use super::*;
+
+    #[test]
+    fn preset_without_rows_key_is_skipped() {
+        let lib = library_from_json(&serde_json::json!({
+            "bad": {"hw_sel": 2},
+            "good": {"hw_sel": 2, "rows": []},
+        }));
+        assert_eq!(lib.len(), 1);
+        assert!(lib.contains_key("good"));
+    }
+
+    #[test]
+    fn preset_with_one_invalid_row_is_skipped_entirely() {
+        let lib = library_from_json(&serde_json::json!({
+            "good": {"hw_sel": 2, "rows": [
+                {"idx": 0, "stop": "2.8", "user_focal": "24", "name": "n", "xpd": "12", "scale": "1"}]},
+            "bad": {"hw_sel": 2, "rows": [
+                {"idx": 0, "stop": "2.8", "user_focal": "24", "name": "n", "scale": "1"}]},
+        }));
+        assert_eq!(lib.len(), 1);
+        assert!(lib.contains_key("good"));
+    }
+
+    #[test]
+    fn oversized_idx_and_invalid_hw_sel_rejected() {
+        let lib = library_from_json(&serde_json::json!({
+            "big": {"hw_sel": 2, "rows": [
+                {"idx": 4294967296u64, "stop": "2.8", "user_focal": "24", "name": "n", "xpd": "12", "scale": "1"}]},
+            "hw": {"hw_sel": 7, "rows": []},
+        }));
+        assert!(lib.is_empty());
     }
 }

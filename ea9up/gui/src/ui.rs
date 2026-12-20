@@ -2113,10 +2113,12 @@ impl App {
             }
         }
         if let Some(n) = do_load {
-            if let Some(p) = lib.get(&n).cloned() {
-                crate::library::apply_preset(&p, &mut self.rows, &mut self.hw_sel);
-                self.hw_edited = true;
-                self.lib_note = Some(t!("lib_load_done", name = n).to_string());
+            if !self.locked() {
+                if let Some(p) = lib.get(&n).cloned() {
+                    crate::library::apply_preset(&p, &mut self.rows, &mut self.hw_sel);
+                    self.hw_edited = true;
+                    self.lib_note = Some(t!("lib_load_done", name = n).to_string());
+                }
             }
         }
     }
@@ -2149,7 +2151,10 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     #[cfg(target_arch = "wasm32")]
-                    if ui.small_button(t!("params_lib")).clicked() {
+                    if ui
+                        .add_enabled(!locked, egui::Button::new(t!("params_lib")))
+                        .clicked()
+                    {
                         self.show_lib = !self.show_lib;
                     }
                     if ui
