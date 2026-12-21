@@ -476,14 +476,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, lang_zh: bool, dark: bool) -> Self {
         // dark-first (mockup A); visuals(false) is the matching light theme
-        cc.egui_ctx.set_visuals(visuals(true));
+        cc.egui_ctx.set_visuals(visuals(dark));
         cc.egui_ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0_f32, 8.0_f32);
             s.spacing.button_padding = egui::vec2(12.0_f32, 5.0_f32);
         });
-        rust_i18n::set_locale("zh");
+        rust_i18n::set_locale(if lang_zh { "zh" } else { "en" });
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
@@ -591,8 +591,8 @@ impl App {
             verifying: false,
             write_verifying: false,
             confirm_flash: false,
-            lang_zh: true,
-            dark: true,
+            lang_zh,
+            dark,
             show_about: false,
             logo_tex: None,
             poll_at: 0.0,
@@ -1704,7 +1704,24 @@ impl eframe::App for App {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (want_w, want);
+        if self.content_h > 0.0 {
+            // web: shrink the canvas CSS height to the content so the
+            // ResizeObserver re-fits the GL buffer (mirrors the desktop
+            // InnerSize auto-fit loop)
+            if let Some(canvas) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("ea9up-canvas"))
+            {
+                let h = format!("{want}px");
+                let cur = canvas.get_attribute("style").unwrap_or_default();
+                if !cur.contains(&h) {
+                    let _ = canvas.set_attribute(
+                        "style",
+                        &format!("width:100%;height:{h};display:block;outline:none;"),
+                    );
+                }
+            }
+        }
     }
 }
 
