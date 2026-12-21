@@ -485,14 +485,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, lang_zh: bool, dark: bool) -> Self {
         // dark-first (mockup A); visuals(false) is the matching light theme
-        cc.egui_ctx.set_visuals(visuals(true));
+        cc.egui_ctx.set_visuals(visuals(dark));
         cc.egui_ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0_f32, 8.0_f32);
             s.spacing.button_padding = egui::vec2(12.0_f32, 5.0_f32);
         });
-        rust_i18n::set_locale("zh");
+        rust_i18n::set_locale(if lang_zh { "zh" } else { "en" });
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
@@ -600,8 +600,8 @@ impl App {
             verifying: false,
             write_verifying: false,
             confirm_flash: false,
-            lang_zh: true,
-            dark: true,
+            lang_zh,
+            dark,
             show_about: false,
             show_lib: false,
             lib_just_opened: false,

@@ -45,7 +45,7 @@ fn main() {
         Box::new(|cc| {
             install_fonts(cc);
             log::info!("starting GUI");
-            Ok(Box::new(ui::App::new(cc)))
+            Ok(Box::new(ui::App::new(cc, true, true)))
         }),
     )
     .expect("egui startup failed");
@@ -194,6 +194,13 @@ fn web_main() {
     use wasm_bindgen::JsCast;
     init_logging();
     rust_i18n::set_locale(&sys_locale_or_default());
+    // host page preferences via query string (?theme=light&lang=en); the
+    // blog passes its own theme/lang so the flasher matches the site
+    let query = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    let lang_zh = !query.contains("lang=en");
+    let dark = !query.contains("theme=light");
     wasm_bindgen_futures::spawn_local(async move {
         let web_options = eframe::WebOptions::default();
         eframe::WebRunner::new()
@@ -204,9 +211,9 @@ fn web_main() {
                     .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
                     .expect("canvas #ea9up-canvas not found"),
                 web_options,
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     install_fonts(cc);
-                    Ok(Box::new(ui::App::new(cc)) as Box<dyn eframe::App>)
+                    Ok(Box::new(ui::App::new(cc, lang_zh, dark)) as Box<dyn eframe::App>)
                 }),
             )
             .await
