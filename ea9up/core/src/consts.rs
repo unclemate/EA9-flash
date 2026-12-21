@@ -7,6 +7,13 @@
 pub const APP_BASE: u32 = 0x5000;
 pub const CFG_BASE: u32 = 0x1C000;
 pub const CFG_LEN: u32 = 0x1000;
+/// The firmware's diagnostic trail (debug builds only): 4 slots of 0x800
+/// bytes at DIAG_BASE, then a 0x100 boot-tally row that never gets erased.
+/// A release build never writes here, so any non-0xFF byte in the tally row
+/// says a debug build has run on this device.
+pub const DIAG_BASE: u32 = 0x16000;
+pub const DIAG_TALLY_BASE: u32 = 0x18000;
+pub const DIAG_DUMP_LEN: usize = 0x2100;
 /// The app portion of a pseudo-image must stay below the cfg base.
 pub const APP_MAX: usize = (CFG_BASE - APP_BASE) as usize;
 pub const VID: u16 = 0x0483;

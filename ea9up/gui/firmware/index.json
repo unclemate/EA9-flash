@@ -3,7 +3,8 @@
     {
       "name": "EA9 2.10.4",
       "image": "ea9-2.10.4-release.bin",
-      "manifest": "ea9-2.10.4-manifest.json"
+      "manifest": "ea9-2.10.4-manifest.json",
+      "debug_image": "ea9-2.10.4-debug.bin"
     },
     {
       "name": "EA9 2.10.2",

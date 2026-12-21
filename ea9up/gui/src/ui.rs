@@ -63,6 +63,9 @@ struct FirmwareEntry {
     label: String,
     image: String,
     manifest: String,
+    /// debug build of the same version; the DEBUG checkbox is only
+    /// enabled when this is present
+    debug_image: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -102,6 +105,7 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                 label: s.clone(),
                 image: s.clone(),
                 manifest: derive_manifest(s),
+                debug_image: None,
             },
             serde_json::Value::Object(o) => {
                 let image = o
@@ -121,7 +125,15 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                     .and_then(|x| x.as_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| image.clone());
-                FirmwareEntry { label, image, manifest }
+                FirmwareEntry {
+                    label,
+                    image,
+                    manifest,
+                    debug_image: o
+                        .get("debug_image")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                }
             }
             _ => return Err("firmware/index.json: entry must be a string or object".into()),
         };
@@ -247,6 +259,9 @@ pub enum Command {
         sidecar: Option<Sidecar>,
         /// web: the picked manifest json in memory (native: None)
         manifest_bytes: Option<(String, Vec<u8>)> },
+    /// Dump the diagnostic trail (0x16000..0x18100); only offered when the
+    /// diag probe found a tally row, i.e. a debug build has run here.
+    DumpDiag,
 }
 
 /// How the worker should obtain the slot->av/focal table this rescan
@@ -260,7 +275,9 @@ pub enum TableHint {
 }
 
 pub enum Msg {
-    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, sweep: Option<ea9up_core::cfg::CalSweep>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)>, slot_focals: Option<Vec<(u16, u16)>> },
+    Params { version: (u8, u8, u8), lens: Option<u8>, hw: Option<u32>, journal: Option<Vec<(u16, u16)>>, sweep: Option<ea9up_core::cfg::CalSweep>, names: Vec<(u16, String)>, scales: Vec<(u16, u16)>, slot_focals: Option<Vec<(u16, u16)>>, diag: bool },
+    /// the raw diagnostic trail, ready to save to a file
+    DiagDump(Vec<u8>),
     NoDevice,
     MultipleDevices,
     Progress(f32),
@@ -397,6 +414,14 @@ pub struct App {
     #[cfg(target_arch = "wasm32")]
     firmware_sel: usize,
     #[cfg(target_arch = "wasm32")]
+    debug_sel: bool,
+    /// the selected firmware's debug image was probed and exists
+    #[cfg(target_arch = "wasm32")]
+    debug_ok: bool,
+    #[cfg(target_arch = "wasm32")]
+    debug_probe_slot:
+        std::rc::Rc<std::cell::RefCell<Option<bool>>>,
+    #[cfg(target_arch = "wasm32")]
     firmware_loading: bool,
     #[cfg(target_arch = "wasm32")]
     firmware_error: Option<String>,
@@ -442,6 +467,8 @@ pub struct App {
     /// the next Params reply comes from a fresh connection: seed the
     /// table OVERWRITE-style so it shows the ring's real config
     fresh_connect: bool,
+    /// the device's flash carries a diag tally row (a debug build ran here)
+    diag_present: bool,
     /// the params-write pass is running (second round): pick its texts
     write_pass: bool,
     /// the device's live lens table: (select_av, focal) per slot, read at
@@ -562,6 +589,12 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             firmware_sel: 0,
             #[cfg(target_arch = "wasm32")]
+            debug_sel: false,
+            #[cfg(target_arch = "wasm32")]
+            debug_ok: false,
+            #[cfg(target_arch = "wasm32")]
+            debug_probe_slot: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            #[cfg(target_arch = "wasm32")]
             firmware_loading: false,
             #[cfg(target_arch = "wasm32")]
             firmware_error: None,
@@ -591,6 +624,7 @@ impl App {
             device_sweep: None,
             cfg_keys_legacy: false,
             fresh_connect: false,
+            diag_present: false,
             write_pass: false,
             slot_table: None,
             table_dirty: false,
@@ -669,7 +703,18 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     fn select_firmware(&mut self, idx: usize) {
         let Some(entry) = self.firmware_entries.get(idx).cloned() else { return };
-        log::info!("selecting firmware: {} ({})", entry.label, entry.image);
+        let debug = self.debug_sel && entry.debug_image.is_some();
+        let image = if debug {
+            entry.debug_image.clone().unwrap()
+        } else {
+            entry.image.clone()
+        };
+        let manifest = if debug {
+            derive_manifest(&image)
+        } else {
+            entry.manifest.clone()
+        };
+        log::info!("selecting firmware: {} ({})", entry.label, image);
         self.firmware_sel = idx;
         self.firmware_loading = true;
         self.firmware_error = None;
@@ -679,24 +724,35 @@ impl App {
         self.web_manifest = None;
         self.image_path = None;
         self.manifest_path = None;
+        // the DEBUG checkbox may only be checked when the debug image is
+        // really served: probe its manifest before enabling it
+        self.debug_ok = false;
+        let debug_probe_slot = self.debug_probe_slot.clone();
+        if let Some(dbg) = entry.debug_image.clone() {
+            let url = firmware_url(&derive_manifest(&dbg));
+            wasm_bindgen_futures::spawn_local(async move {
+                let ok = fetch_text(&url).await.is_ok();
+                *debug_probe_slot.borrow_mut() = Some(ok);
+            });
+        }
         let image_slot = self.web_image_slot.clone();
         let manifest_slot = self.web_manifest_slot.clone();
         let load_slot = self.firmware_load_slot.clone();
+        let manifest_url = firmware_url(&manifest);
+        let image_url = firmware_url(&image);
         wasm_bindgen_futures::spawn_local(async move {
             let res = async {
-                let manifest_url = firmware_url(&entry.manifest);
-                let image_url = firmware_url(&entry.image);
-                let manifest = fetch_text(&manifest_url).await?;
-                let image = fetch_bytes(&image_url).await?;
-                Ok::<_, String>((manifest, image))
+                let m = fetch_text(&manifest_url).await?;
+                let i = fetch_bytes(&image_url).await?;
+                Ok::<_, String>((m, i))
             }
             .await;
             match res {
                 Ok((manifest, image)) => {
-                    log::info!("firmware downloaded: {} ({} bytes)", entry.image, image.len());
+                    log::info!("firmware downloaded: {} ({} bytes)", image_url, image.len());
                     *manifest_slot.borrow_mut() =
-                        Some((entry.manifest.clone(), manifest.into_bytes()));
-                    *image_slot.borrow_mut() = Some((entry.image.clone(), image));
+                        Some((manifest_url.clone(), manifest.into_bytes()));
+                    *image_slot.borrow_mut() = Some((image_url.clone(), image));
                     *load_slot.borrow_mut() = Some(Ok(()));
                 }
                 Err(e) => {
@@ -709,8 +765,9 @@ impl App {
     fn try_msg(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Params { version, lens, hw, journal, sweep, names, scales, slot_focals } => {
+                Msg::Params { version, lens, hw, journal, sweep, names, scales, slot_focals, diag } => {
                     self.reading_cfg = false;
+                    self.diag_present = diag;
                     // cfg read succeeded -- drop a leftover flash bar/status
                     self.flash_ok = false;
                     self.progress = 0.0;
@@ -812,12 +869,14 @@ impl App {
                 }
                 Msg::NoDevice => {
                     self.reading_cfg = false;
+                    self.diag_present = false;
                     self.cfg_ok_at = None;
                     self.version = None;
                     self.phase = Phase::Idle;
                 }
                 Msg::MultipleDevices => {
                     self.version = None;
+                    self.diag_present = false;
                     self.phase = Phase::Idle;
                     self.last_error = Some(t!("multi_device_hint").to_string());
                 }
@@ -876,6 +935,7 @@ impl App {
                 }
                 Msg::Failed(e) => {
                     self.reading_cfg = false;
+                    self.diag_present = false;
                     self.cfg_ok_at = None;
                     self.phase = Phase::Idle;
                     self.write_pass = false;
@@ -884,6 +944,14 @@ impl App {
                     self.last_error = Some(e);
                 }
                 Msg::Busy => {}
+                Msg::DiagDump(bytes) => {
+                    self.reading_cfg = false;
+                    self.phase = Phase::Idle;
+                    let v = self.version.unwrap_or((0, 0, 0));
+                    if let Err(e) = save_diag_dump(&bytes, v) {
+                        self.last_error = Some(e);
+                    }
+                }
             }
         }
     }
@@ -1085,6 +1153,21 @@ async fn handle_command<D: Transport + 'static>(
                 // phase 1: connected -- tell the UI before the slow reads
                 let _ = tx.send(Msg::Connected { version, reading: true });
                 let _ = tx.send(Msg::ReadProgress(0.05));
+                // one 64 B read: the tally row stays 0xFF unless a debug
+                // build has written its trail here.  Require a plausible
+                // tally (build stamp 0xB1....., LE word 3) or an aligned
+                // mark word (code byte 0xB0..=0xBB) -- stray non-0xFF data
+                // from a desynced reply must not light the button.
+                let diag = match p.read_at(ea9up_core::consts::DIAG_TALLY_BASE).await {
+                    Ok(page) => {
+                        page.get(3) == Some(&0xB1)
+                            || page.chunks_exact(4).any(|w| (0xB0..=0xBB).contains(&w[0]))
+                    }
+                    Err(e) => {
+                        log::warn!("diag probe failed, ignored: {e}");
+                        false
+                    }
+                };
                 // the slot table comes from the local image's locate()
                 // when available; otherwise scan the flash window
                 // structurally (short chunked reads only)
@@ -1171,6 +1254,7 @@ async fn handle_command<D: Transport + 'static>(
                             names,
                             scales,
                             slot_focals,
+                            diag,
                             hw: ea9up_core::cfg::decode_region(&cfg)
                                 .into_iter()
                                 .find(|(t, _, _)| *t == ea9up_core::cfg::T_HW)
@@ -1182,6 +1266,29 @@ async fn handle_command<D: Transport + 'static>(
                     }
                     Err(e) if hid_disconnect(&e) => {
                         let _ = tx.send(Msg::NoDevice);
+                    }
+                    Err(e) => report(tx, &e),
+                }
+            }
+        },
+        Command::DumpDiag => match open().await {
+            Err(Error::NoDevice) => {
+                let _ = tx.send(Msg::NoDevice);
+            }
+            Err(Error::MultipleDevices(_)) => {
+                let _ = tx.send(Msg::MultipleDevices);
+            }
+            Err(e) => report(tx, &e),
+            Ok(mut p) => {
+                p.set_timeout(1000);
+                let _ = tx.send(Msg::ReadProgress(0.1));
+                match p
+                    .dump(ea9up_core::consts::DIAG_BASE, ea9up_core::consts::DIAG_DUMP_LEN)
+                    .await
+                {
+                    Ok(bytes) => {
+                        let _ = tx.send(Msg::ReadProgress(1.0));
+                        let _ = tx.send(Msg::DiagDump(bytes));
                     }
                     Err(e) => report(tx, &e),
                 }
@@ -1580,6 +1687,10 @@ impl eframe::App for App {
         }
         #[cfg(target_arch = "wasm32")]
         self.poll_firmware_slots();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(ok) = self.debug_probe_slot.borrow_mut().take() {
+            self.debug_ok = ok;
+        }
         self.try_msg();
         // auto-poll: once a second while idle.  Disconnected -> Rescan (full
         // config read); connected -> Ping (version only, keeps the table
@@ -1741,6 +1852,40 @@ impl eframe::App for App {
     }
 }
 
+/// Save the raw diag trail: wasm triggers a browser download, native opens
+/// a save dialog.
+fn save_diag_dump(bytes: &[u8], version: (u8, u8, u8)) -> std::result::Result<(), String> {
+    let name = format!("ea9-diag-{}.{}.{}.bin", version.0, version.1, version.2);
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let arr = js_sys::Uint8Array::from(bytes);
+        let seq = js_sys::Array::new();
+        seq.push(&arr);
+        let _ = web_sys::Blob::new_with_u8_array_sequence(&seq).ok().and_then(|blob| {
+            let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
+            let doc = web_sys::window()?.document()?;
+            let a = doc.create_element("a").ok()?;
+            a.set_attribute("href", &url).ok()?;
+            a.set_attribute("download", &name).ok()?;
+            a.dyn_into::<web_sys::HtmlElement>().ok()?.click();
+            web_sys::Url::revoke_object_url(&url).ok()?;
+            Some(())
+        });
+        // the click() above has no return value -- reaching here means the
+        // download was dispatched; the Err path only covers DOM failures
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match rfd::FileDialog::new().set_file_name(&name).save_file() {
+            None => Ok(()), // user cancelled
+            Some(p) => std::fs::write(p, bytes)
+                .map_err(|e| format!("diag dump save failed: {e}")),
+        }
+    }
+}
+
 impl App {
     fn device_section(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark;
@@ -1770,6 +1915,22 @@ impl App {
                             #[cfg(not(target_arch = "wasm32"))]
                             self.cmd_tx.send(cmd).ok();
                         });
+                    if self.diag_present {
+                        ui.add_enabled(!self.locked(), egui::Button::new(t!("diag_download")))
+                            .clicked()
+                            .then(|| {
+                                log::info!("diag dump requested");
+                                // busy for the ~2 s dump: no re-click, no
+                                // flash/rescan queued mid-read
+                                self.phase = Phase::Working;
+                                self.reading_cfg = true;
+                                let cmd = Command::DumpDiag;
+                                #[cfg(target_arch = "wasm32")]
+                                send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+                                #[cfg(not(target_arch = "wasm32"))]
+                                self.cmd_tx.send(cmd).ok();
+                            });
+                    }
                 });
             });
             if self.version.is_none() && matches!(self.phase, Phase::Idle) {
@@ -1810,6 +1971,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             {
                 let mut sel = self.firmware_sel;
+                let mut dbg_new;
                 {
                     let entries = &self.firmware_entries;
                     let current = if let Some(e) = entries.get(self.firmware_sel) {
@@ -1821,6 +1983,14 @@ impl App {
                     };
                     let enabled =
                         !self.locked() && !self.firmware_loading && !entries.is_empty();
+                    // DEBUG build toggle: only when the selected firmware
+                    // ships a debug image
+                    let has_debug =
+                        entries.get(sel).is_some_and(|e| e.debug_image.is_some());
+                    dbg_new = self.debug_sel;
+                    if !has_debug {
+                        dbg_new = false;
+                    }
                     ui.horizontal(|ui| {
                         ui.label(t!("firmware_select"));
                         ui.add_enabled_ui(enabled, |ui| {
@@ -1832,9 +2002,24 @@ impl App {
                                     }
                                 });
                         });
+                        ui.add_enabled(
+                            enabled && has_debug && self.debug_ok,
+                            egui::Checkbox::new(&mut dbg_new, t!("debug_fw")),
+                        );
                     });
                 }
-                if sel != self.firmware_sel {
+                let mut sel_changed = sel != self.firmware_sel;
+                if sel_changed {
+                    // switching firmware resets the checkbox to the new
+                    // entry's availability
+                    self.debug_sel = self.firmware_entries
+                        .get(sel)
+                        .is_some_and(|e| e.debug_image.is_some()) && dbg_new;
+                } else if dbg_new != self.debug_sel {
+                    self.debug_sel = dbg_new;
+                    sel_changed = true;
+                }
+                if sel_changed {
                     self.select_firmware(sel);
                 }
                 if self.firmware_loading {
@@ -1970,16 +2155,27 @@ impl App {
             }
         });
         if self.confirm_flash {
+        // flashing a debug build? warn about the log-trail flash wear
+        let flashing_debug = match self.web_image.as_ref() {
+            Some((n, _)) => n.contains("-debug."),
+            None => self.image_path.as_ref().is_some_and(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("-debug."))
+            }),
+        };
         let mut open = true;
         egui::Window::new(t!("flash_btn"))
             .collapsible(false)
             .resizable(false)
-            .fixed_size(egui::vec2(260.0, 100.0))
+            .fixed_size(egui::vec2(260.0, if flashing_debug { 170.0 } else { 100.0 }))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.label(t!("confirm_flash_msg"));
+                    if flashing_debug {
+                        ui.add_space(4.0);
+                        ui.colored_label(status_err(self.dark), t!("debug_warn"));
+                    }
                 });
                 ui.add_space(8.0);
                 ui.vertical_centered_justified(|ui| {
