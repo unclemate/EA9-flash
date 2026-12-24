@@ -280,6 +280,11 @@
   "xpd": 683
  },
  {
+  "name": "Leica Summicron M2/35 Asph.",
+  "focal_mm": 35,
+  "xpd": 349
+ },
+ {
   "name": "Carl Zeiss Distagon T* 1.4/35 ZF.2",
   "focal_mm": 35,
   "xpd": 706
@@ -468,6 +473,11 @@
   "name": "ISCO-Göttingen Westagon 50mm f/1.9",
   "focal_mm": 50,
   "xpd": 535
+ },
+ {
+  "name": "Jupiter-3 50mm f/1.5",
+  "focal_mm": 50,
+  "xpd": 439
  },
  {
   "name": "Minolta MC Rokkor-PG 50mm f/1.4",
