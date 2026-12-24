@@ -315,6 +315,11 @@
   "xpd": 575
  },
  {
+  "name": "Nikonos 35mm f/2.5",
+  "focal_mm": 35,
+  "xpd": 240
+ },
+ {
   "name": "Sigma 35mm F1.4 DG HSM",
   "focal_mm": 35,
   "xpd": 788
