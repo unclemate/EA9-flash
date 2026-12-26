@@ -136,3 +136,64 @@ pub fn start_version(
             .into(),
     ))
 }
+
+/// STOCK images: no modded lens-table layout to find, no sidecar.  Keep the
+/// checks that guard against garbage -- at least one page, a valid initial
+/// stack pointer, no more than the stock app span (consts.rs).  cli --raw
+/// and the web flasher's stock entry share this.
+pub fn validate_stock_app(app: &[u8]) -> Result<()> {
+    if app.len() < 4096 {
+        return Err(Error::BadImage(format!(
+            "image is {} bytes -- too small to be EA9 firmware",
+            app.len()
+        )));
+    }
+    let sp = u32::from_le_bytes(app[0..4].try_into().unwrap());
+    if !(0x2000_0000..=0x2000_4000).contains(&sp) {
+        return Err(Error::BadImage(format!(
+            "first word 0x{sp:08X} is not a valid initial stack pointer"
+        )));
+    }
+    if app.len() > crate::consts::STOCK_APP_SPAN {
+        return Err(Error::BadImage(format!(
+            "image is {} bytes; a stock image must stay within the stock \
+             app span 0x{:X}",
+            app.len(),
+            crate::consts::STOCK_APP_SPAN
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod stock_tests {
+    use super::*;
+
+    fn app_with_sp(sp: u32) -> Vec<u8> {
+        let mut app = vec![0u8; 4096];
+        app[0..4].copy_from_slice(&sp.to_le_bytes());
+        app
+    }
+
+    #[test]
+    fn stock_validation_accepts_a_plain_image_with_a_valid_sp() {
+        validate_stock_app(&app_with_sp(0x2000_2AB0)).unwrap();
+    }
+
+    #[test]
+    fn stock_validation_rejects_a_garbage_stack_pointer() {
+        assert!(validate_stock_app(&app_with_sp(0)).is_err());
+    }
+
+    #[test]
+    fn stock_validation_rejects_an_image_smaller_than_one_page() {
+        assert!(validate_stock_app(&[0u8; 4095]).is_err());
+    }
+
+    #[test]
+    fn stock_validation_rejects_an_image_past_the_stock_span() {
+        let mut app = app_with_sp(0x2000_2AB0);
+        app.resize(crate::consts::STOCK_APP_SPAN + 1, 0xFF);
+        assert!(validate_stock_app(&app).is_err());
+    }
+}
