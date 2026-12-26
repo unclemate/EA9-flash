@@ -23,6 +23,12 @@ pub const T_CALRES: u32 = fourcc(b'C', b'A', b'L', b'R');
 pub const T_NAME: u32 = fourcc(b'N', b'A', b'M', b'2');
 pub const T_SCALE: u32 = fourcc(b'D', b'F', b'S', b'2');
 
+/// The gesture-disable bits in the HW record (mirrors src/cfg.h): a set
+/// bit turns that dial gesture off; absent/0 means enabled.
+pub const HW_GESTURE_INF_OFF: u32 = 1 << 11;
+pub const HW_GESTURE_MACRO_OFF: u32 = 1 << 12;
+pub const HW_GESTURE_IDENTITY_OFF: u32 = 1 << 13;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CfgValue {
     U32(u32),

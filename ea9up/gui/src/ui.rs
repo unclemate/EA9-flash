@@ -464,6 +464,11 @@ pub struct App {
     /// rescan seeds the radio until then
     hw_sel: u32,
     hw_edited: bool,
+    /// the three dial-gesture switches (HW bits 11-13); true = enabled
+    gesture_inf: bool,
+    gesture_macro: bool,
+    gesture_identity: bool,
+    gestures_edited: bool,
     device_journal: Option<Vec<(u16, u16)>>,
     /// the in-flight exit-pupil sweep row (CAL2), decoded -- None when no
     /// sweep is armed
@@ -628,6 +633,10 @@ impl App {
             device_hw: None,
             hw_sel: 2,
             hw_edited: false,
+            gesture_inf: true,
+            gesture_macro: true,
+            gesture_identity: true,
+            gestures_edited: false,
             device_journal: None,
             device_sweep: None,
             cfg_keys_legacy: false,
@@ -863,6 +872,17 @@ impl App {
                     self.device_journal = journal;
                     self.device_sweep = sweep;
                     self.device_hw = hw;
+                    // seed the gesture switches from the device until the
+                    // user picks one (an absent row means all enabled)
+                    if !self.gestures_edited {
+                        let raw = hw.unwrap_or(0);
+                        self.gesture_inf =
+                            raw & ea9up_core::cfg::HW_GESTURE_INF_OFF == 0;
+                        self.gesture_macro =
+                            raw & ea9up_core::cfg::HW_GESTURE_MACRO_OFF == 0;
+                        self.gesture_identity =
+                            raw & ea9up_core::cfg::HW_GESTURE_IDENTITY_OFF == 0;
+                    }
                     // pre-migration rows read as focal keys (<4096): the
                     // device still runs firmware without the key migration
                     self.cfg_keys_legacy =
@@ -2546,6 +2566,36 @@ impl App {
                     }
                 });
             });
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = false;
+                changed |= ui
+                    .add_enabled(
+                        !locked,
+                        egui::Checkbox::new(&mut self.gesture_inf, t!("gesture_inf")),
+                    )
+                    .changed();
+                changed |= ui
+                    .add_enabled(
+                        !locked,
+                        egui::Checkbox::new(&mut self.gesture_macro, t!("gesture_macro")),
+                    )
+                    .changed();
+                changed |= ui
+                    .add_enabled(
+                        !locked,
+                        egui::Checkbox::new(&mut self.gesture_identity, t!("gesture_identity")),
+                    )
+                    .changed();
+                if changed {
+                    self.gestures_edited = true;
+                    log::info!(
+                        "gestures -> inf={} macro={} identity={}",
+                        self.gesture_inf,
+                        self.gesture_macro,
+                        self.gesture_identity
+                    );
+                }
+            });
             ui.add_space(4.0);
             ui.add_space(4.0);
             // the exit-pupil sweep state, read straight from the CAL2 row:
@@ -3092,6 +3142,20 @@ impl App {
         // the device (an unset row means the firmware default, 2)
         if self.hw_sel != self.device_hw.unwrap_or(2) {
             changes.push(CfgChange::SetHw(self.hw_sel));
+        }
+        // the gesture switches: written only when they differ from the
+        // device's HW row (absent = all enabled)
+        let dev_hw = self.device_hw.unwrap_or(0);
+        if self.gesture_inf != (dev_hw & ea9up_core::cfg::HW_GESTURE_INF_OFF == 0)
+            || self.gesture_macro != (dev_hw & ea9up_core::cfg::HW_GESTURE_MACRO_OFF == 0)
+            || self.gesture_identity
+                != (dev_hw & ea9up_core::cfg::HW_GESTURE_IDENTITY_OFF == 0)
+        {
+            changes.push(CfgChange::SetGestures {
+                inf: self.gesture_inf,
+                macro_focus: self.gesture_macro,
+                identity: self.gesture_identity,
+            });
         }
         // per-row journal key: the slot's dial select_av (same derivation
         // as the rescan that seeds the xpd column)
