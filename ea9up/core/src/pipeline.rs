@@ -363,17 +363,19 @@ pub async fn verify_write<T: Transport>(
 
 /// Verify only the bytes actually streamed: dump(base, expected.len())
 /// and byte-compare, tolerating mismatches confined to the LOG window
-/// (the debug image writes its trail there after boot).  The untouched
-/// tail is never read -- much faster than verify_write for images well
-/// below APP_MAX; full-window verification stays available via verify.
+/// (the debug image writes its trail there after boot) when
+/// `tolerate_log` says so -- a stock image must not tolerate anything,
+/// its code fills that window.  The whole expected span is dumped: stock
+/// images reach past APP_BYTES, and their tail is exactly where the
+/// version metadata sits.  Chunked dumps: progress per chunk (a single
+/// huge dump also risks wedging the device, see the 2026-12-10 lesson).
 pub async fn verify_stream<T: Transport>(
     proto: &mut BootProto<T>,
     expected: &[u8],
     on_progress: &dyn Fn(f32),
+    tolerate_log: bool,
 ) -> Result<()> {
-    // chunked dump: progress per chunk (a single huge dump also risks
-    // wedging the device, see the 2026-12-10 lesson)
-    let want = expected.len().min(APP_BYTES);
+    let want = expected.len();
     let mut got = Vec::with_capacity(want);
     const CHUNK: u32 = 16384;
     let mut off = 0u32;
@@ -385,15 +387,69 @@ pub async fn verify_stream<T: Transport>(
         off += n;
         on_progress(off as f32 / want as f32);
     }
-    if let Some(i) = (0..want).find(|&i| got[i] != expected[i]) {
-        let tolerated = |j: usize| got[j] == expected[j] || (LOG_BASE..LOG_END).contains(&j);
+    compare_streamed(expected, &got, tolerate_log)
+}
+
+/// The streamed-bytes verdict, split out of verify_stream so tests can pin
+/// it: every expected byte must match; mismatches inside the debug build's
+/// LOG window are tolerated only when `tolerate_log` says so; a dump that
+/// came back short is a refusal, never a tolerance.
+fn compare_streamed(expected: &[u8], got: &[u8], tolerate_log: bool) -> Result<()> {
+    let n = expected.len().min(got.len());
+    if let Some(i) = (0..n).find(|&i| got[i] != expected[i]) {
+        let tolerated = |j: usize| {
+            got.get(j) == expected.get(j)
+                || (tolerate_log && (LOG_BASE..LOG_END).contains(&j))
+        };
         if !(i..expected.len()).all(tolerated) {
             return Err(verify_err(i));
         }
+    }
+    if got.len() < expected.len() {
+        return Err(verify_err(got.len()));
     }
     Ok(())
 }
 
 fn verify_err(offset: usize) -> Error {
     Error::Verify { addr: APP_BASE + offset as u32, offset }
+}
+
+#[cfg(test)]
+mod stream_compare_tests {
+    use super::*;
+    use crate::consts::STOCK_APP_SPAN;
+
+    #[test]
+    fn compare_accepts_a_full_stock_sized_match() {
+        let expected = vec![0xA5u8; STOCK_APP_SPAN];
+        compare_streamed(&expected, &expected, false).unwrap();
+    }
+
+    #[test]
+    fn compare_catches_tail_corruption_past_app_bytes() {
+        // corruption confined to 0x1C000..0x1FE00 -- the region the old
+        // APP_BYTES cap never verified, reported as VerifiedOk
+        let expected = vec![0x00u8; STOCK_APP_SPAN];
+        let mut got = expected.clone();
+        got[APP_BYTES + 16] ^= 0xFF;
+        assert!(compare_streamed(&expected, &got, false).is_err());
+    }
+
+    #[test]
+    fn compare_never_indexes_past_the_dumped_bytes() {
+        // the device came back short: a refusal, not a tolerance
+        let expected = vec![0u8; STOCK_APP_SPAN];
+        let got = vec![0u8; APP_BYTES];
+        assert!(compare_streamed(&expected, &got, false).is_err());
+    }
+
+    #[test]
+    fn compare_tolerates_the_log_window_only_when_asked() {
+        let mut expected = vec![0u8; LOG_END];
+        let mut got = expected.clone();
+        got[LOG_BASE + 8] ^= 0xFF;
+        assert!(compare_streamed(&expected, &got, true).is_ok());
+        assert!(compare_streamed(&expected, &got, false).is_err());
+    }
 }

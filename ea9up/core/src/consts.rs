@@ -16,6 +16,11 @@ pub const DIAG_TALLY_BASE: u32 = 0x18000;
 pub const DIAG_DUMP_LEN: usize = 0x2100;
 /// The app portion of a pseudo-image must stay below the cfg base.
 pub const APP_MAX: usize = (CFG_BASE - APP_BASE) as usize;
+/// The stock 1.8.0 app window 0x5000..0x1FE00, as shipped by Techart (its
+/// version metadata sits at the tail).  Stock code legitimately lives
+/// across our CFG_BASE, so the raw/stock flash path bounds images by this
+/// span instead of APP_MAX.
+pub const STOCK_APP_SPAN: usize = (0x1FE00 - APP_BASE) as usize;
 pub const VID: u16 = 0x0483;
 pub const PID: u16 = 0x575A;
 /// Every protocol frame starts with this magic; replies validate it, READ

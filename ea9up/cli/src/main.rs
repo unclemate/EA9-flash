@@ -186,28 +186,18 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     })?;
     let manifest_path = flag_value(args, "--manifest").map(PathBuf::from);
     let raw = args.iter().any(|a| a == "--raw");
-    let bytes = read_image(image_path)?;
 
     let patched = if raw {
-        // STOCK images: no modded lens-table layout to find, no sidecar.
-        // Keep the two checks that guard against garbage: size and the
-        // initial stack pointer.
-        let app = bytes.to_vec();
-        if app.len() < 4096 {
-            return Err(ea9up_core::Error::BadImage(format!(
-                "image is {} bytes -- too small to be EA9 firmware",
-                app.len()
-            )));
-        }
-        let sp = u32::from_le_bytes(app[0..4].try_into().unwrap());
-        if !(0x2000_0000..=0x2000_4000).contains(&sp) {
-            return Err(ea9up_core::Error::BadImage(format!(
-                "first word 0x{sp:08X} is not a valid initial stack pointer"
-            )));
-        }
+        // STOCK images: no modded lens-table layout to find, no sidecar,
+        // and no APP_MAX cap -- stock code legitimately lives across our
+        // cfg base (consts.rs, STOCK_APP_SPAN).  Keep the garbage guards:
+        // size, initial stack pointer, stock span.
+        let bytes = std::fs::read(image_path)?;
+        ea9up_core::pseudo::validate_stock_app(&bytes)?;
         println!("raw flash: stock image, lens-table and sidecar checks skipped");
-        app
+        bytes
     } else {
+        let bytes = read_image(image_path)?;
         patch_image(image_path, &bytes)?
     };
 
@@ -236,14 +226,29 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     block_on(p.start(version))?;
     // stream the whole app span padded with 0xFF: the erase follows the
     // written bytes, so an unpadded image would leave the previous bigger
-    // build's tail behind -- exactly what `verify` then rejects
-    log::info!("streaming {} bytes to 0x{APP_BASE:08X}", APP_BYTES);
-    block_on(p.stream(&{
-        let mut v = patched.clone();
+    // build's tail behind -- exactly what `verify` then rejects.  A raw
+    // stock image pads to the stock span instead: same reasoning, and a
+    // short raw image must not leave a modded build's tail in place.
+    let image = if raw {
+        let mut v = patched;
+        v.resize(ea9up_core::consts::STOCK_APP_SPAN, 0xFF);
+        v
+    } else {
+        let mut v = patched;
         v.resize(APP_BYTES as usize, 0xFF);
         v
-    }))?;
-    println!("\n done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
+    };
+    log::info!("streaming {} bytes to 0x{APP_BASE:08X}", image.len());
+    block_on(p.stream(&image))?;
+    // `verify` reads the image through the modded lens table, which a
+    // stock image does not have -- the CHECK version triplet is the stock
+    // flash's verification.
+    let next_step = if raw {
+        " done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli check"
+    } else {
+        " done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}"
+    };
+    println!("{}", next_step.replace("{image_path}", image_path));
     Ok(())
 }
 
