@@ -67,6 +67,9 @@ pub enum CfgChange {
     RemoveExitPupil { av: u16 },
     SetNames(Vec<(u16, String)>),
     SetScales(Vec<(u16, u16)>),
+    /// true = that dial gesture is enabled (HW bits 11-13; host writes the
+    /// version + flags alone, clearing the firmware's latches)
+    SetGestures { inf: bool, macro_focus: bool, identity: bool },
 }
 
 fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
@@ -77,6 +80,18 @@ fn row(region: &[u8; 4096], slot: usize) -> [u8; 256] {
 
 fn put_row(region: &mut [u8; 4096], slot: usize, r: &[u8; 256]) {
     region[slot * 256..(slot + 1) * 256].copy_from_slice(r);
+}
+
+/// The HW record's raw value, or the firmware default (version 2, no
+/// flags) when the row is absent.
+fn hw_row_value(region: &[u8; 4096]) -> u32 {
+    cfg::decode_row(&row(region, cfg::SLOT_HW))
+        .filter(|&(t, _)| t == cfg::T_HW)
+        .and_then(|(_, v)| match v {
+            CfgValue::U32(v) => Some(v),
+            _ => None,
+        })
+        .unwrap_or(2)
 }
 
 pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 4096]> {
@@ -109,7 +124,10 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                         "hardware version {v} is not 1 or 2"
                     )));
                 }
-                put_row(&mut out, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, v));
+                // clear the firmware latches (bits 8-10), keep the host's
+                // gesture-disable bits and anything above
+                let keep = hw_row_value(&out) & !0x7FF;
+                put_row(&mut out, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, keep | v));
             }
             CfgChange::SetHome(v) => {
                 if v == 0 || v >= 16384 {
@@ -153,6 +171,22 @@ pub fn apply_changes(state: &DeviceState, changes: &[CfgChange]) -> Result<[u8; 
                 // the whole region is reflashed by write_params, so a
                 // blank row really clears every scale
                 put_row(&mut out, cfg::SLOT_SCALE, &cfg::encode_scales(scales)?);
+            }
+            CfgChange::SetGestures { inf, macro_focus, identity } => {
+                let cur = hw_row_value(&out);
+                // keep version (bits 0-7) and reserved bits >=14; latches
+                // (8-10) clear, disable bits 11-13 take the switches
+                let mut v = (cur & 0xFF) | (cur & !0x3FFF);
+                if !inf {
+                    v |= cfg::HW_GESTURE_INF_OFF;
+                }
+                if !macro_focus {
+                    v |= cfg::HW_GESTURE_MACRO_OFF;
+                }
+                if !identity {
+                    v |= cfg::HW_GESTURE_IDENTITY_OFF;
+                }
+                put_row(&mut out, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, v));
             }
         }
     }
@@ -451,5 +485,50 @@ mod stream_compare_tests {
         got[LOG_BASE + 8] ^= 0xFF;
         assert!(compare_streamed(&expected, &got, true).is_ok());
         assert!(compare_streamed(&expected, &got, false).is_err());
+    }
+
+    #[test]
+    fn gesture_switches_map_to_hw_bits_and_survive_set_hw() {
+        let state = |cfg: [u8; 4096]| DeviceState {
+            version: (2, 12, 0),
+            app: Vec::new(),
+            cfg,
+        };
+        let c1 = apply_changes(
+            &state([0xFF; 4096]),
+            &[CfgChange::SetGestures { inf: false, macro_focus: true, identity: false }],
+        )
+        .unwrap();
+        assert_eq!(
+            hw_row_value(&c1),
+            2 | cfg::HW_GESTURE_INF_OFF | cfg::HW_GESTURE_IDENTITY_OFF
+        );
+        let c2 = apply_changes(&state(c1), &[CfgChange::SetHw(1)]).unwrap();
+        assert_eq!(
+            hw_row_value(&c2),
+            1 | cfg::HW_GESTURE_INF_OFF | cfg::HW_GESTURE_IDENTITY_OFF
+        );
+        let c3 = apply_changes(
+            &state(c2),
+            &[
+                CfgChange::SetHw(1),
+                CfgChange::SetGestures { inf: true, macro_focus: true, identity: true },
+            ],
+        )
+        .unwrap();
+        assert_eq!(hw_row_value(&c3), 1);
+        // the host write clears the firmware's mode latch (bits 9-10)
+        let c4 = apply_changes(
+            &state(cfg_with_hw(2 | 0x200 | cfg::HW_GESTURE_MACRO_OFF)),
+            &[CfgChange::SetGestures { inf: true, macro_focus: false, identity: true }],
+        )
+        .unwrap();
+        assert_eq!(hw_row_value(&c4), 2 | cfg::HW_GESTURE_MACRO_OFF);
+    }
+
+    fn cfg_with_hw(value: u32) -> [u8; 4096] {
+        let mut cfg = [0xFF; 4096];
+        put_row(&mut cfg, cfg::SLOT_HW, &cfg::encode_row_u32(cfg::T_HW, value));
+        cfg
     }
 }
