@@ -57,7 +57,7 @@ const FIRMWARE_BASE: &str = "firmware";
 /// One selectable firmware from the same-origin index at `firmware/index.json`.
 /// `image` / `manifest` are file names relative to `FIRMWARE_BASE` (or
 /// absolute / full URLs).
-#[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug)]
 struct FirmwareEntry {
     label: String,
@@ -80,7 +80,7 @@ fn firmware_url(file: &str) -> String {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(test), allow(dead_code))]
 fn derive_manifest(image: &str) -> String {
     if let Some(base) = image.strip_suffix("-release.bin") {
         return format!("{base}-manifest.json");
@@ -89,7 +89,7 @@ fn derive_manifest(image: &str) -> String {
     format!("{stem}-manifest.json")
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, String> {
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("firmware/index.json: {e}"))?;
@@ -1338,7 +1338,7 @@ async fn handle_command<D: Transport + 'static>(
             match patched {
                 Err(e) => report(tx, &e),
                 Ok(patched) => {
-                    if let Err(e) = do_flash(&patched, &path, image.as_ref().map(|(_, b)| b.as_slice()), manifest.as_deref(), manifest_bytes.as_ref(), tx, open).await {
+                    if let Err(e) = do_flash(&patched, &path, image.as_ref().map(|(_, b)| b.as_slice()), manifest.as_deref(), manifest_bytes.as_ref(), stock, tx, open).await {
                         report(tx, &e);
                         return;
                     }
@@ -1432,6 +1432,9 @@ async fn do_flash<D: Transport + 'static>(
     manifest_path: Option<&std::path::Path>,
     // web: (name, json bytes); native: read from `manifest_path`
     manifest_bytes: Option<&(String, Vec<u8>)>,
+    // a stock Techart image: the verify pass compares strictly (the LOG
+    // window tolerance is for the debug image's own trail)
+    stock: bool,
     tx: &Sender<Msg>,
     open: &OpenFn<D>,
 ) -> Result<()> {
@@ -1491,7 +1494,7 @@ async fn do_flash<D: Transport + 'static>(
         Box::pin(async move {
             pipeline::verify_stream(p, &image, &|f| {
                 let _ = tx.send(Msg::Progress(f));
-            })
+            }, stock)
             .await
         })
     })
@@ -2777,6 +2780,21 @@ impl App {
                 self.last_error = Some(t!("manifest_required").to_string());
                 return;
             }
+            // STOCK: the lens table does not exist in a stock image --
+            // its validation must not block the flash, nothing from it
+            // is written (start_flash skips it too)
+            #[cfg(target_arch = "wasm32")]
+            let stock = self
+                .firmware_entries
+                .get(self.firmware_sel)
+                .map(|e| e.stock)
+                .unwrap_or(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            let stock = false;
+            if stock {
+                self.confirm_flash = true;
+                return;
+            }
             // the table must validate before anything leaves
             self.save_sidecar();
             if self.last_error.is_some() {
@@ -3255,9 +3273,24 @@ mod font_tests {
 
 #[cfg(test)]
 mod patch_tests {
+    use super::parse_firmware_index;
     use super::patched_image;
     use ea9up_core::lens_table::{self, FOCALS};
     use ea9up_core::sidecar::{Sidecar, SidecarEntry};
+
+    #[test]
+    fn parse_firmware_index_reads_the_stock_flag() {
+        let text = r#"{"firmwares":[
+            {"name":"EA9 1.8.0 (Techart 官方)","image":"ea9-1.8.0-stock.bin","manifest":"ea9-1.8.0-stock-manifest.json","stock":true},
+            {"name":"EA9 2.10.4","image":"ea9-2.10.4-release.bin","manifest":"ea9-2.10.4-manifest.json"}]}"#;
+        let v = parse_firmware_index(text).unwrap();
+        assert!(v[0].stock);
+        assert!(!v[1].stock);
+        assert_eq!(v[0].image, "ea9-1.8.0-stock.bin");
+        assert_eq!(v[1].manifest, "ea9-2.10.4-manifest.json");
+        let plain = parse_firmware_index(r#"["ea9-2.10.4-release.bin"]"#).unwrap();
+        assert!(plain.len() == 1 && !plain[0].stock);
+    }
     use std::path::PathBuf;
 
     /// A synthetic app image: valid SP word + the 27-entry table embedded.

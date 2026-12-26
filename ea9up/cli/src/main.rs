@@ -226,10 +226,13 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     block_on(p.start(version))?;
     // stream the whole app span padded with 0xFF: the erase follows the
     // written bytes, so an unpadded image would leave the previous bigger
-    // build's tail behind -- exactly what `verify` then rejects.  A stock
-    // image already spans past every modded build, so it streams as-is.
+    // build's tail behind -- exactly what `verify` then rejects.  A raw
+    // stock image pads to the stock span instead: same reasoning, and a
+    // short raw image must not leave a modded build's tail in place.
     let image = if raw {
-        patched
+        let mut v = patched;
+        v.resize(ea9up_core::consts::STOCK_APP_SPAN, 0xFF);
+        v
     } else {
         let mut v = patched;
         v.resize(APP_BYTES as usize, 0xFF);
@@ -237,7 +240,15 @@ fn cmd_flash(args: &[String]) -> Result<()> {
     };
     log::info!("streaming {} bytes to 0x{APP_BASE:08X}", image.len());
     block_on(p.stream(&image))?;
-    println!("\n done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}");
+    // `verify` reads the image through the modded lens table, which a
+    // stock image does not have -- the CHECK version triplet is the stock
+    // flash's verification.
+    let next_step = if raw {
+        " done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli check"
+    } else {
+        " done -- unplug the adapter, plug it back in, then run:\n  ea9up-cli verify {image_path}"
+    };
+    println!("{}", next_step.replace("{image_path}", image_path));
     Ok(())
 }
 
