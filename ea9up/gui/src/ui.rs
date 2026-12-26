@@ -2577,12 +2577,19 @@ impl App {
                 })
                 .body(|mut body| {
                     let filter = self.only_with_data;
-                    for row in self.rows.iter_mut() {
+                    for (i, row) in self.rows.iter_mut().enumerate() {
                         if filter
                             && row.name.trim().is_empty()
                             && row.xpd.trim().is_empty()
                             && row.scale.trim().is_empty()
                         {
+                            continue;
+                        }
+                        // the f/1.4 slot is the firmware's identity toggle
+                        // since 2.12.0 -- hidden, not removed: the slot's
+                        // index carries presets, and the flashed table keeps
+                        // the 14 mm entry so no persisted index shifts
+                        if lens_table::select_av(FOCALS[i]) == lens_table::ID_SWITCH_AV {
                             continue;
                         }
                         body.row(26.0_f32, |mut r| {

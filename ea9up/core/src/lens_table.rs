@@ -32,6 +32,13 @@ const STOP_OVERRIDES: [(u16, f64); 8] = [
 /// The camera's one-shot hw-switch dial code (f/1.2): never a preset's AV.
 pub const HW_SWITCH_AV: u16 = 0x10AA;
 
+/// The camera's identity-toggle dial code (f/1.4, firmware 2.12.0): a shot
+/// there flips the served identity surface (Wei-shen <-> stock) and
+/// restarts.  The 14 mm preset sits on this code and is shadowed by the
+/// firmware's intercept -- its table entry stays (indexes must not shift),
+/// but the GUI hides the slot: it selects no lens.
+pub const ID_SWITCH_AV: u16 = 0x1100;
+
 /// The dial code (u16, 256 x AV + 4096) for the f-number `f`, snapped to
 /// the nearest third stop -- the same formula `select_av` applies.
 pub fn av_from_f_number(f: f64) -> u16 {
