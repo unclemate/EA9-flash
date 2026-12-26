@@ -1,6 +1,11 @@
 {
   "firmwares": [
     {
+      "name": "EA9 2.11.0",
+      "image": "ea9-2.11.0-release.bin",
+      "manifest": "ea9-2.11.0-manifest.json"
+    },
+    {
       "name": "EA9 2.10.4",
       "image": "ea9-2.10.4-release.bin",
       "manifest": "ea9-2.10.4-manifest.json",
