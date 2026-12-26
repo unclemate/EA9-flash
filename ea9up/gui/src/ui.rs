@@ -66,6 +66,9 @@ struct FirmwareEntry {
     /// debug build of the same version; the DEBUG checkbox is only
     /// enabled when this is present
     debug_image: Option<String>,
+    /// a stock Techart image: flashed exactly as shipped -- no sidecar,
+    /// no cfg write pass, the lens table has no effect on it
+    stock: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -106,6 +109,7 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                 image: s.clone(),
                 manifest: derive_manifest(s),
                 debug_image: None,
+                stock: false,
             },
             serde_json::Value::Object(o) => {
                 let image = o
@@ -133,6 +137,7 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                         .get("debug_image")
                         .and_then(|x| x.as_str())
                         .map(str::to_string),
+                    stock: o.get("stock").and_then(|x| x.as_bool()).unwrap_or(false),
                 }
             }
             _ => return Err("firmware/index.json: entry must be a string or object".into()),
@@ -251,6 +256,9 @@ pub enum Command {
     /// Flash the image, then write the table's names/exit pupils to the
     /// device -- one button, two verified passes.
     FlashAndWrite { path: PathBuf, manifest: Option<PathBuf>, changes: Vec<CfgChange>,
+        /// a stock Techart image: flash the raw bytes, no sidecar and no
+        /// write pass -- the modded lens parameters do not exist there
+        stock: bool,
         /// web: the picked image already in memory (native: None, read
         /// from `path`); sidecar patching has no disk on wasm
         image: Option<(String, Vec<u8>)>,
@@ -1294,18 +1302,38 @@ async fn handle_command<D: Transport + 'static>(
                 }
             }
         },
-        Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes } => {
-            log::info!("flash command received (image {} bytes, sidecar {}, manifest {})",
+        Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes, stock } => {
+            log::info!("flash command received (image {} bytes, sidecar {}, manifest {}, stock {})",
                 image.as_ref().map(|(_, b)| b.len()).unwrap_or(0),
                 sidecar.is_some(),
-                manifest_bytes.is_some());
+                manifest_bytes.is_some(),
+                stock);
             let _ = tx.send(Msg::Busy);
             // patch ONCE; both passes must see the patched image or the
             // write pass would re-flash the raw file over the patches
-            let patched = match &image {
-                Some((name, bytes)) => patched_image_bytes(bytes, sidecar.as_ref())
-                    .map_err(|e| { log::warn!("web image {name}: {e}"); e }),
-                None => patched_image(&path),
+            let patched = if stock {
+                // STOCK: the modded lens table does not exist there, so
+                // patching is impossible -- garbage-guard only, and the
+                // bytes go to the flash untouched (cli --raw's checks)
+                match &image {
+                    Some((name, bytes)) => {
+                        ea9up_core::pseudo::validate_stock_app(bytes)
+                            .map(|_| bytes.clone())
+                            .map_err(|e| { log::warn!("web stock image {name}: {e}"); e })
+                    }
+                    None => {
+                        let bytes = std::fs::read(&path).map_err(Error::from);
+                        bytes.and_then(|b| {
+                            ea9up_core::pseudo::validate_stock_app(&b).map(|_| b)
+                        })
+                    }
+                }
+            } else {
+                match &image {
+                    Some((name, bytes)) => patched_image_bytes(bytes, sidecar.as_ref())
+                        .map_err(|e| { log::warn!("web image {name}: {e}"); e }),
+                    None => patched_image(&path),
+                }
             };
             match patched {
                 Err(e) => report(tx, &e),
@@ -2007,6 +2035,14 @@ impl App {
                             egui::Checkbox::new(&mut dbg_new, t!("debug_fw")),
                         );
                     });
+                }
+                if self
+                    .firmware_entries
+                    .get(sel)
+                    .map(|e| e.stock)
+                    .unwrap_or(false)
+                {
+                    ui.label(t!("stock_flash_hint").to_string());
                 }
                 let mut sel_changed = sel != self.firmware_sel;
                 if sel_changed {
@@ -2758,45 +2794,69 @@ impl App {
             self.last_error = Some(t!("manifest_required").to_string());
             return;
         }
-        // rebuild the sidecar from the CURRENT rows: the confirm dialog is
-        // non-modal, so edits between "flash clicked" and "confirm" must
-        // not flash a sidecar captured at click time
-        self.save_sidecar();
-        if self.last_error.is_some() {
-            return;
-        }
-        match self.collect_changes() {
-            Err(e) => self.last_error = Some(e),
-            Ok(mut changes) => {
-                // the device's name/scale rows still carry focal keys: the
-                // write pass would lay the table's (blank) view over them
-                // before the firmware ever migrates them -- flash only,
-                // and the post-reboot rescan shows the migrated rows
-                if self.cfg_keys_legacy {
-                    changes.retain(|c| !matches!(c, CfgChange::SetNames(_) | CfgChange::SetScales(_)));
-                    self.last_error = Some(t!("legacy_cfg_refuse").to_string());
-                }
-                self.phase = Phase::Working;
-                self.progress = 0.0;
-                self.flash_ok = false;
-                self.last_error = None;
-                self.write_pass = false;
-                self.table_dirty = true;
-                log::info!("flash button clicked (web_image {})",
-                    if self.web_image.is_some() { "loaded" } else { "MISSING" });
-                let path = self.image_path.clone().unwrap();
-                let manifest = self.manifest_path.clone();
-                let image = self.web_image.clone();
-                let sidecar = if image.is_some() { self.web_sidecar.clone() } else { None };
-                let manifest_bytes = self.web_manifest.clone();
-                let cmd = Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes };
-                #[cfg(target_arch = "wasm32")]
-                send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
-                #[cfg(not(target_arch = "wasm32"))]
-                self.cmd_tx.send(cmd).ok();
-                ctx.request_repaint();
+        // STOCK: the modded lens table does not exist in a stock image --
+        // no sidecar is built and no cfg change rides along; the bytes go
+        // to the flash untouched (the hint at the selector says so).  The
+        // firmware list is a web concept: native always flashes a picked
+        // file with the modded layout.
+        #[cfg(target_arch = "wasm32")]
+        let stock = self
+            .firmware_entries
+            .get(self.firmware_sel)
+            .map(|e| e.stock)
+            .unwrap_or(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let stock = false;
+        if !stock {
+            // rebuild the sidecar from the CURRENT rows: the confirm dialog is
+            // non-modal, so edits between "flash clicked" and "confirm" must
+            // not flash a sidecar captured at click time
+            self.save_sidecar();
+            if self.last_error.is_some() {
+                return;
             }
         }
+        let changes = if stock {
+            Vec::new()
+        } else {
+            match self.collect_changes() {
+                Err(e) => {
+                    self.last_error = Some(e);
+                    return;
+                }
+                Ok(mut changes) => {
+                    // the device's name/scale rows still carry focal keys: the
+                    // write pass would lay the table's (blank) view over them
+                    // before the firmware ever migrates them -- flash only,
+                    // and the post-reboot rescan shows the migrated rows
+                    if self.cfg_keys_legacy {
+                        changes.retain(|c| !matches!(c, CfgChange::SetNames(_) | CfgChange::SetScales(_)));
+                        self.last_error = Some(t!("legacy_cfg_refuse").to_string());
+                    }
+                    changes
+                }
+            }
+        };
+        self.phase = Phase::Working;
+        self.progress = 0.0;
+        self.flash_ok = false;
+        self.last_error = None;
+        self.write_pass = false;
+        self.table_dirty = true;
+        log::info!("flash button clicked (web_image {}, stock {})",
+            if self.web_image.is_some() { "loaded" } else { "MISSING" },
+            stock);
+        let path = self.image_path.clone().unwrap();
+        let manifest = self.manifest_path.clone();
+        let image = self.web_image.clone();
+        let sidecar = if stock || image.is_none() { None } else { self.web_sidecar.clone() };
+        let manifest_bytes = self.web_manifest.clone();
+        let cmd = Command::FlashAndWrite { path, manifest, changes, image, sidecar, manifest_bytes, stock };
+        #[cfg(target_arch = "wasm32")]
+        send_cmd_with_connect(cmd, &self.cmd_tx, &self.msg_tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.cmd_tx.send(cmd).ok();
+        ctx.request_repaint();
     }
 
     fn load_sidecar(&mut self) {

@@ -1,6 +1,12 @@
 {
   "firmwares": [
     {
+      "name": "EA9 1.8.0 (Techart 官方)",
+      "image": "ea9-1.8.0-stock.bin",
+      "manifest": "ea9-1.8.0-stock-manifest.json",
+      "stock": true
+    },
+    {
       "name": "EA9 2.10.4",
       "image": "ea9-2.10.4-release.bin",
       "manifest": "ea9-2.10.4-manifest.json",
