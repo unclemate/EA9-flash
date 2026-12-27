@@ -2106,7 +2106,16 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(t!("firmware_select"));
                         ui.add_enabled_ui(enabled, |ui| {
-                            egui::ComboBox::from_id_source("firmware_select")
+                            // The id changes with the DEBUG toggle: an egui
+                            // popup area keeps the size it was last rendered
+                            // at, and a 2-row filtered popup must not clip
+                            // the unfiltered list (2026-12-27 field report:
+                            // the dropdown stayed 2 rows tall after
+                            // unchecking).
+                            egui::ComboBox::from_id_source((
+                                "firmware_select",
+                                self.debug_sel,
+                            ))
                                 .selected_text(current)
                                 .show_ui(ui, |ui| {
                                     for &i in &listed {
