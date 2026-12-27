@@ -181,7 +181,12 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
 async fn fetch_response(url: &str) -> std::result::Result<web_sys::Response, String> {
     use wasm_bindgen::JsCast;
     let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
-    let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+    // CACHE-BUST every fetch: the site re-deploys index.json/lens.json --
+    // and even the images -- in place, and a copy served from the browser's
+    // own cache keeps a deleted app version alive indefinitely (2026-12-27
+    // field report: a tab running 0.5.4 kept ignoring the new filter).
+    let url = format!("{url}?t={}", js_sys::Date::now());
+    let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(&url))
         .await
         .map_err(|e| format!("{url}: {e:?}"))?;
     let resp: web_sys::Response = resp
