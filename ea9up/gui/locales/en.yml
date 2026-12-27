@@ -13,7 +13,7 @@ camera_warning: "Plug in the USB cable; the device is detected and its parameter
 flash_section: "Firmware file"
 browse: "Browse…"
 firmware_select: "Firmware"
-debug_fw: "DEBUG build"
+debug_fw: "Only DEBUG builds"
 debug_warn: "The DEBUG firmware is for troubleshooting only. Do not use it long-term -- it shortens the flash lifetime."
 stock_flash_hint: "Stock Techart firmware: flashed exactly as shipped -- lens parameters are not written, and the lens table below has no effect on it."
 firmware_loading_list: "Loading firmware list…"
