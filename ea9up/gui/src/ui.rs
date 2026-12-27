@@ -66,6 +66,9 @@ struct FirmwareEntry {
     /// debug build of the same version; the DEBUG checkbox is only
     /// enabled when this is present
     debug_image: Option<String>,
+    /// this version ships ONLY the debug image (no release build yet):
+    /// hidden from the list while the DEBUG toggle is unchecked
+    debug_only: bool,
     /// a stock Techart image: flashed exactly as shipped -- no sidecar,
     /// no cfg write pass, the lens table has no effect on it
     stock: bool,
@@ -99,19 +102,36 @@ fn firmware_list_for(
     sel: usize,
     debug: bool,
 ) -> (Vec<usize>, usize) {
-    let listed: Vec<usize> = if debug
-        && entries.iter().any(|e| e.debug_image.is_some())
-    {
-        (0..entries.len())
+    // A filter that hides everything lists everything instead: an empty
+    // combo would have nothing to select.
+    let listed: Vec<usize> = if debug {
+        let dbg: Vec<usize> = (0..entries.len())
             .filter(|&i| entries[i].debug_image.is_some())
-            .collect()
+            .collect();
+        if dbg.is_empty() {
+            (0..entries.len()).collect()
+        } else {
+            dbg
+        }
     } else {
-        (0..entries.len()).collect()
+        // unchecked: everything except versions that ship ONLY a debug
+        // image (a release build for them is not published yet)
+        let rel: Vec<usize> = (0..entries.len())
+            .filter(|&i| !entries[i].debug_only)
+            .collect();
+        if rel.is_empty() {
+            (0..entries.len()).collect()
+        } else {
+            rel
+        }
     };
-    let sel = if debug && !listed.contains(&sel) {
-        listed.first().copied().unwrap_or(sel)
-    } else {
+    // A selection that the current list does not contain (a debug-only
+    // version while unchecked, or a non-debug one while checked) falls to
+    // the first listed entry.
+    let sel = if listed.contains(&sel) {
         sel
+    } else {
+        listed.first().copied().unwrap_or(sel)
     };
     (listed, sel)
 }
@@ -136,6 +156,7 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                 image: s.clone(),
                 manifest: derive_manifest(s),
                 debug_image: None,
+                debug_only: false,
                 stock: false,
             },
             serde_json::Value::Object(o) => {
@@ -164,6 +185,10 @@ fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, S
                         .get("debug_image")
                         .and_then(|x| x.as_str())
                         .map(str::to_string),
+                    debug_only: o
+                        .get("debug_only")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false),
                     stock: o.get("stock").and_then(|x| x.as_bool()).unwrap_or(false),
                 }
             }
@@ -3394,22 +3419,37 @@ mod patch_tests {
     fn parse_firmware_index_reads_the_stock_flag() {
         let text = r#"{"firmwares":[
             {"name":"EA9 1.8.0 (Techart 官方)","image":"ea9-1.8.0-stock.bin","manifest":"ea9-1.8.0-stock-manifest.json","stock":true},
+            {"name":"EA9 2.12.2","image":"ea9-2.12.2-debug.bin","manifest":"ea9-2.12.2-debug-manifest.json","debug_image":"ea9-2.12.2-debug.bin","debug_only":true},
             {"name":"EA9 2.10.4","image":"ea9-2.10.4-release.bin","manifest":"ea9-2.10.4-manifest.json"}]}"#;
         let v = parse_firmware_index(text).unwrap();
         assert!(v[0].stock);
-        assert!(!v[1].stock);
+        assert!(v[1].debug_only);
+        assert!(!v[2].stock);
         assert_eq!(v[0].image, "ea9-1.8.0-stock.bin");
-        assert_eq!(v[1].manifest, "ea9-2.10.4-manifest.json");
+        assert_eq!(v[2].manifest, "ea9-2.10.4-manifest.json");
         let plain = parse_firmware_index(r#"["ea9-2.10.4-release.bin"]"#).unwrap();
         assert!(plain.len() == 1 && !plain[0].stock);
     }
 
     fn entry_with_debug(debug: Option<&str>) -> FirmwareEntry {
+        entry_full(debug.map(|s| s.to_string()), false)
+    }
+
+    fn entry_debug_only() -> FirmwareEntry {
+        entry_full(Some("x-debug.bin".into()), true)
+    }
+
+    fn entry_full(debug_image: Option<String>, debug_only: bool) -> FirmwareEntry {
         FirmwareEntry {
             label: "x".into(),
-            image: "x-release.bin".into(),
+            image: if debug_only {
+                debug_image.clone().unwrap_or_default()
+            } else {
+                "x-release.bin".into()
+            },
             manifest: "x-manifest.json".into(),
-            debug_image: debug.map(|s| s.to_string()),
+            debug_image,
+            debug_only,
             stock: false,
         }
     }
@@ -3417,23 +3457,28 @@ mod patch_tests {
     #[test]
     fn debug_mode_filters_the_firmware_list() {
         let entries = vec![
+            entry_debug_only(),                   // debug-only: release 未发布
             entry_with_debug(None),
-            entry_with_debug(Some("a-debug.bin")),
             entry_with_debug(None),
             entry_with_debug(Some("b-debug.bin")),
         ];
-        // unchecked: everything lists and the selection stays
+        // unchecked: debug-only versions stay hidden
         let (listed, sel) = firmware_list_for(&entries, 2, false);
-        assert_eq!(listed, [0, 1, 2, 3]);
+        assert_eq!(listed, [1, 2, 3]);
         assert_eq!(sel, 2);
         // checked: only debug-capable firmwares list; a selection without
         // a debug image falls to the first of them
         let (listed, sel) = firmware_list_for(&entries, 2, true);
-        assert_eq!(listed, [1, 3]);
+        assert_eq!(listed, [0, 3]);
+        assert_eq!(sel, 0);
+        // unchecked while a hidden entry carries the selection: the index
+        // falls to the first listed one
+        let (listed, sel) = firmware_list_for(&entries, 0, false);
+        assert_eq!(listed, [1, 2, 3]);
         assert_eq!(sel, 1);
         // checked with a debug-capable selection: it stays
         let (listed, sel) = firmware_list_for(&entries, 3, true);
-        assert_eq!(listed, [1, 3]);
+        assert_eq!(listed, [0, 3]);
         assert_eq!(sel, 3);
         // checked with nothing debug-capable anywhere: the list stays full
         let none: Vec<FirmwareEntry> = (0..2).map(|_| entry_with_debug(None)).collect();
@@ -3518,9 +3563,15 @@ mod patch_tests {
 
 #[cfg(test)]
 mod debug_filter_frame_tests {
-    use super::{firmware_list_for, FirmwareEntry};
+    use super::{firmware_list_for, parse_firmware_index, FirmwareEntry};
     use eframe::egui;
     use egui::Context;
+
+    #[derive(Clone, Copy)]
+    enum ClickTarget {
+        Checkbox,
+        Combo,
+    }
 
     /// A faithful replica of flash_section's DEBUG-toggle state machine,
     /// driven headlessly: the widget block copied verbatim, with only the
@@ -3533,6 +3584,7 @@ mod debug_filter_frame_tests {
         locked: bool,
         listed_len: usize,
         cb_rect: Option<egui::Rect>,
+        combo_rect: Option<egui::Rect>,
         cb_enabled: bool,
     }
 
@@ -3546,29 +3598,33 @@ mod debug_filter_frame_tests {
                 locked: false,
                 listed_len: 0,
                 cb_rect: None,
+                combo_rect: None,
                 cb_enabled: false,
             }
         }
 
-        fn frame(&mut self, ctx: &Context, click: bool) {
+        fn frame(&mut self, ctx: &Context, click: Option<ClickTarget>) {
             let mut input = egui::RawInput::default();
             input.time = Some(0.0);
-            if click {
-                if let Some(rect) = self.cb_rect {
-                    let pos = rect.center();
-                    input.events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: Default::default(),
-                    });
-                    input.events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: Default::default(),
-                    });
-                }
+            let rect = match click {
+                Some(ClickTarget::Checkbox) => self.cb_rect,
+                Some(ClickTarget::Combo) => self.combo_rect,
+                None => None,
+            };
+            if let Some(rect) = rect {
+                let pos = rect.center();
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
             }
             let full_output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -3592,7 +3648,7 @@ mod debug_filter_frame_tests {
                         ui.horizontal(|ui| {
                             ui.label("fw");
                             ui.add_enabled_ui(enabled, |ui| {
-                                egui::ComboBox::from_id_source("firmware_select")
+                                let inner = egui::ComboBox::from_id_source("firmware_select")
                                     .selected_text(current)
                                     .show_ui(ui, |ui| {
                                         for &i in &listed {
@@ -3603,6 +3659,7 @@ mod debug_filter_frame_tests {
                                             );
                                         }
                                     });
+                                self.combo_rect = Some(inner.response.rect);
                             });
                             // NOT gated on loading: a toggle during the
                             // fetch must still register -- a disabled box
@@ -3648,9 +3705,9 @@ mod debug_filter_frame_tests {
 
     fn entries() -> Vec<FirmwareEntry> {
         vec![
-            FirmwareEntry { label: "2.12.2".into(), image: "d2.bin".into(), manifest: "d2.json".into(), debug_image: Some("d2.bin".into()), stock: false },
-            FirmwareEntry { label: "2.12.1".into(), image: "r1.bin".into(), manifest: "r1.json".into(), debug_image: None, stock: false },
-            FirmwareEntry { label: "2.10.4".into(), image: "r4.bin".into(), manifest: "r4.json".into(), debug_image: Some("d4.bin".into()), stock: false },
+            FirmwareEntry { label: "2.12.2".into(), image: "d2.bin".into(), manifest: "d2.json".into(), debug_image: Some("d2.bin".into()), debug_only: false, stock: false },
+            FirmwareEntry { label: "2.12.1".into(), image: "r1.bin".into(), manifest: "r1.json".into(), debug_image: None, debug_only: false, stock: false },
+            FirmwareEntry { label: "2.10.4".into(), image: "r4.bin".into(), manifest: "r4.json".into(), debug_image: Some("d4.bin".into()), debug_only: false, stock: false },
         ]
     }
 
@@ -3659,20 +3716,48 @@ mod debug_filter_frame_tests {
         let mut ctx = Context::default();
         let mut st = St::new(entries());
 
-        st.frame(&ctx, false); // layout, checkbox unchecked
-        st.frame(&ctx, true);  // check DEBUG -> arms the filter...
+        st.frame(&ctx, None); // layout, checkbox unchecked
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // check DEBUG -> arms the filter...
         assert_eq!(st.debug_sel, true, "check must arm the filter");
         st.complete_load();    // the fetch completes
-        st.frame(&ctx, false); // ...the narrowed list renders the NEXT frame
+        st.frame(&ctx, None); // ...the narrowed list renders the NEXT frame
         assert_eq!(st.listed_len, 2, "checked: only debug-capable list");
-        st.frame(&ctx, false); // settle
+        st.frame(&ctx, None); // settle
         assert_eq!(st.listed_len, 2);
-        st.frame(&ctx, true);  // uncheck DEBUG -> disarms the filter...
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // uncheck DEBUG -> disarms the filter...
         assert_eq!(st.debug_sel, false, "uncheck must disarm the filter");
-        st.frame(&ctx, false); // ...the full list renders the NEXT frame
+        st.frame(&ctx, None); // ...the full list renders the NEXT frame
         assert_eq!(st.listed_len, 3, "unchecked: the full list must restore");
-        st.frame(&ctx, false); // settle
+        st.frame(&ctx, None); // settle
         assert_eq!(st.listed_len, 3);
+    }
+
+    /// THE OTHER FIELD REPORT: the dropdown is OPEN (popup showing the
+    /// filtered list) when the user unchecks the toggle.  egui combo
+    /// popups close on a click "elsewhere" -- the question is whether that
+    /// also swallows the click, leaving the filter armed.
+    #[test]
+    fn unchecking_while_the_dropdown_is_open_registers() {
+        let mut ctx = Context::default();
+        let mut st = St::new(entries());
+
+        st.frame(&ctx, None); // layout
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // check DEBUG
+        assert_eq!(st.debug_sel, true);
+        st.complete_load();
+        st.frame(&ctx, None); // filtered list
+        assert_eq!(st.listed_len, 2);
+
+        st.frame(&ctx, Some(ClickTarget::Combo)); // open the dropdown
+        assert_eq!(st.debug_sel, true);
+        st.frame(&ctx, None); // popup open
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // uncheck, popup open
+        assert_eq!(
+            st.debug_sel, false,
+            "the uncheck click was eaten by the open dropdown",
+        );
+        st.frame(&ctx, None);
+        assert_eq!(st.listed_len, 3, "the full list must restore");
     }
 
     /// THE FIELD REPORT: the uncheck click lands while the debug image is
@@ -3683,18 +3768,39 @@ mod debug_filter_frame_tests {
         let mut ctx = Context::default();
         let mut st = St::new(entries());
 
-        st.frame(&ctx, false); // layout
-        st.frame(&ctx, true);  // check DEBUG -> filtered, load in flight
+        st.frame(&ctx, None); // layout
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // check DEBUG -> filtered, load in flight
         assert_eq!(st.debug_sel, true);
-        st.frame(&ctx, false); // settle; the load is STILL in flight
+        st.frame(&ctx, None); // settle; the load is STILL in flight
         assert_eq!(st.loading, true, "scenario requires a load in flight");
-        st.frame(&ctx, true);  // uncheck DURING the load
+        st.frame(&ctx, Some(ClickTarget::Checkbox)); // uncheck DURING the load
         assert_eq!(
             st.debug_sel, false,
             "the uncheck click was swallowed by the loading gate",
         );
-        st.frame(&ctx, false); // the full list renders the NEXT frame
+        st.frame(&ctx, None); // the full list renders the NEXT frame
         assert_eq!(st.listed_len, 3);
         st.complete_load();
     }
+
+    #[test]
+    fn live_index_hides_debug_only_when_unchecked() {
+        let text = std::fs::read_to_string("/tmp/live-index.json").unwrap();
+        let entries = parse_firmware_index(&text).unwrap();
+        for e in &entries {
+            println!("label={} debug_only={} debug_image={:?}", e.label, e.debug_only, e.debug_image.as_deref());
+        }
+        let (listed, sel) = firmware_list_for(&entries, 0, false);
+        let names: Vec<&str> = listed.iter().map(|&i| entries[i].label.as_str()).collect();
+        println!("unchecked listed: {:?}", names);
+        assert!(!names.contains(&"EA9 2.12.2"), "2.12.2 must be hidden when unchecked");
+        assert_eq!(names.len(), 9, "all release versions restore");
+        assert_eq!(sel, 1, "the hidden selection falls to the first listed");
+        let (listed, sel) = firmware_list_for(&entries, 0, true);
+        let names: Vec<&str> = listed.iter().map(|&i| entries[i].label.as_str()).collect();
+        println!("checked listed: {:?}", names);
+        assert_eq!(names, ["EA9 2.12.2", "EA9 2.10.4"], "checked: the debug-capable set");
+        assert_eq!(sel, 0);
+    }
+
 }
