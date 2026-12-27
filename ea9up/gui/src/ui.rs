@@ -89,6 +89,33 @@ fn derive_manifest(image: &str) -> String {
     format!("{stem}-manifest.json")
 }
 
+/// The indices the firmware combo lists, and where the selection lands,
+/// for the current DEBUG toggle: checked, the list narrows to firmwares
+/// that ship a debug image, and a selection without one falls to the
+/// first of them.
+#[cfg_attr(not(test), allow(dead_code))]
+fn firmware_list_for(
+    entries: &[FirmwareEntry],
+    sel: usize,
+    debug: bool,
+) -> (Vec<usize>, usize) {
+    let listed: Vec<usize> = if debug
+        && entries.iter().any(|e| e.debug_image.is_some())
+    {
+        (0..entries.len())
+            .filter(|&i| entries[i].debug_image.is_some())
+            .collect()
+    } else {
+        (0..entries.len()).collect()
+    };
+    let sel = if debug && !listed.contains(&sel) {
+        listed.first().copied().unwrap_or(sel)
+    } else {
+        sel
+    };
+    (listed, sel)
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn parse_firmware_index(text: &str) -> std::result::Result<Vec<FirmwareEntry>, String> {
     let v: serde_json::Value =
@@ -2025,7 +2052,14 @@ impl App {
                 let mut dbg_new;
                 {
                     let entries = &self.firmware_entries;
-                    let current = if let Some(e) = entries.get(self.firmware_sel) {
+                    // DEBUG checked: the list narrows to firmwares that
+                    // ship a debug image (firmware_list_for)
+                    let any_debug =
+                        entries.iter().any(|e| e.debug_image.is_some());
+                    let (listed, sel_new) =
+                        firmware_list_for(entries, sel, self.debug_sel);
+                    sel = sel_new;
+                    let current = if let Some(e) = entries.get(sel) {
                         e.label.clone()
                     } else if self.firmware_error.is_some() {
                         t!("firmware_list_failed").to_string()
@@ -2034,27 +2068,28 @@ impl App {
                     };
                     let enabled =
                         !self.locked() && !self.firmware_loading && !entries.is_empty();
-                    // DEBUG build toggle: only when the selected firmware
-                    // ships a debug image
-                    let has_debug =
-                        entries.get(sel).is_some_and(|e| e.debug_image.is_some());
+                    // the checkbox enables whenever some firmware ships a
+                    // debug image; the selected entry's own debug manifest
+                    // is probed by select_firmware before the flash is
+                    // allowed
                     dbg_new = self.debug_sel;
-                    if !has_debug {
-                        dbg_new = false;
-                    }
                     ui.horizontal(|ui| {
                         ui.label(t!("firmware_select"));
                         ui.add_enabled_ui(enabled, |ui| {
                             egui::ComboBox::from_id_source("firmware_select")
                                 .selected_text(current)
                                 .show_ui(ui, |ui| {
-                                    for (i, e) in entries.iter().enumerate() {
-                                        ui.selectable_value(&mut sel, i, &e.label);
+                                    for &i in &listed {
+                                        ui.selectable_value(
+                                            &mut sel,
+                                            i,
+                                            &entries[i].label,
+                                        );
                                     }
                                 });
                         });
                         ui.add_enabled(
-                            enabled && has_debug && self.debug_ok,
+                            enabled && any_debug,
                             egui::Checkbox::new(&mut dbg_new, t!("debug_fw")),
                         );
                     });
@@ -3346,6 +3381,7 @@ mod font_tests {
 mod patch_tests {
     use super::parse_firmware_index;
     use super::patched_image;
+    use super::{firmware_list_for, FirmwareEntry};
     use ea9up_core::lens_table::{self, FOCALS};
     use ea9up_core::sidecar::{Sidecar, SidecarEntry};
 
@@ -3361,6 +3397,44 @@ mod patch_tests {
         assert_eq!(v[1].manifest, "ea9-2.10.4-manifest.json");
         let plain = parse_firmware_index(r#"["ea9-2.10.4-release.bin"]"#).unwrap();
         assert!(plain.len() == 1 && !plain[0].stock);
+    }
+
+    fn entry_with_debug(debug: Option<&str>) -> FirmwareEntry {
+        FirmwareEntry {
+            label: "x".into(),
+            image: "x-release.bin".into(),
+            manifest: "x-manifest.json".into(),
+            debug_image: debug.map(|s| s.to_string()),
+            stock: false,
+        }
+    }
+
+    #[test]
+    fn debug_mode_filters_the_firmware_list() {
+        let entries = vec![
+            entry_with_debug(None),
+            entry_with_debug(Some("a-debug.bin")),
+            entry_with_debug(None),
+            entry_with_debug(Some("b-debug.bin")),
+        ];
+        // unchecked: everything lists and the selection stays
+        let (listed, sel) = firmware_list_for(&entries, 2, false);
+        assert_eq!(listed, [0, 1, 2, 3]);
+        assert_eq!(sel, 2);
+        // checked: only debug-capable firmwares list; a selection without
+        // a debug image falls to the first of them
+        let (listed, sel) = firmware_list_for(&entries, 2, true);
+        assert_eq!(listed, [1, 3]);
+        assert_eq!(sel, 1);
+        // checked with a debug-capable selection: it stays
+        let (listed, sel) = firmware_list_for(&entries, 3, true);
+        assert_eq!(listed, [1, 3]);
+        assert_eq!(sel, 3);
+        // checked with nothing debug-capable anywhere: the list stays full
+        let none: Vec<FirmwareEntry> = (0..2).map(|_| entry_with_debug(None)).collect();
+        let (listed, sel) = firmware_list_for(&none, 1, true);
+        assert_eq!(listed, [0, 1]);
+        assert_eq!(sel, 1);
     }
     use std::path::PathBuf;
 
