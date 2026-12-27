@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "ea9up-gui"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "dark-light",
  "ea9up-core",
