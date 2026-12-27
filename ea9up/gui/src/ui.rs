@@ -3510,3 +3510,186 @@ mod patch_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod debug_filter_frame_tests {
+    use super::{firmware_list_for, FirmwareEntry};
+    use eframe::egui;
+    use egui::Context;
+
+    /// A faithful replica of flash_section's DEBUG-toggle state machine,
+    /// driven headlessly: the widget block copied verbatim, with only the
+    /// checkbox rect captured so synthetic clicks can hit it.
+    struct St {
+        entries: Vec<FirmwareEntry>,
+        firmware_sel: usize,
+        debug_sel: bool,
+        loading: bool,
+        locked: bool,
+        listed_len: usize,
+        cb_rect: Option<egui::Rect>,
+        cb_enabled: bool,
+    }
+
+    impl St {
+        fn new(entries: Vec<FirmwareEntry>) -> Self {
+            Self {
+                entries,
+                firmware_sel: 0,
+                debug_sel: false,
+                loading: false,
+                locked: false,
+                listed_len: 0,
+                cb_rect: None,
+                cb_enabled: false,
+            }
+        }
+
+        fn frame(&mut self, ctx: &Context, click: bool) {
+            let mut input = egui::RawInput::default();
+            input.time = Some(0.0);
+            if click {
+                if let Some(rect) = self.cb_rect {
+                    let pos = rect.center();
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    });
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+            let full_output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut sel = self.firmware_sel;
+                    let mut dbg_new;
+                    {
+                        let entries = &self.entries;
+                        let any_debug =
+                            entries.iter().any(|e| e.debug_image.is_some());
+                        let (listed, sel_new) =
+                            firmware_list_for(entries, sel, self.debug_sel);
+                        sel = sel_new;
+                        let current = entries
+                            .get(sel)
+                            .map(|e| e.label.clone())
+                            .unwrap_or_default();
+                        let enabled = !self.locked
+                            && !self.loading
+                            && !entries.is_empty();
+                        dbg_new = self.debug_sel;
+                        ui.horizontal(|ui| {
+                            ui.label("fw");
+                            ui.add_enabled_ui(enabled, |ui| {
+                                egui::ComboBox::from_id_source("firmware_select")
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        for &i in &listed {
+                                            ui.selectable_value(
+                                                &mut sel,
+                                                i,
+                                                &entries[i].label,
+                                            );
+                                        }
+                                    });
+                            });
+                            // NOT gated on loading: a toggle during the
+                            // fetch must still register -- a disabled box
+                            // swallows the uncheck and the filtered list
+                            // looks stuck until the next click (2026-12-27
+                            // field report).  The toggle only restarts
+                            // select_firmware's own fetch.
+                            let resp = ui.add_enabled(
+                                !self.locked && any_debug,
+                                egui::Checkbox::new(&mut dbg_new, "dbg"),
+                            );
+                            self.cb_rect = Some(resp.rect);
+                            self.cb_enabled = resp.enabled;
+                            self.listed_len = listed.len();
+                        });
+                    }
+                    let mut sel_changed = sel != self.firmware_sel;
+                    if sel_changed {
+                        self.debug_sel = self
+                            .entries
+                            .get(sel)
+                            .is_some_and(|e| e.debug_image.is_some())
+                            && dbg_new;
+                    } else if dbg_new != self.debug_sel {
+                        self.debug_sel = dbg_new;
+                        sel_changed = true;
+                    }
+                    if sel_changed {
+                        // select_firmware's fetch bookkeeping: on wasm it
+                        // sets loading until the fetch completes
+                        self.firmware_sel = sel;
+                        self.loading = true;
+                    }
+                });
+            });
+        }
+
+        /// the fetch completed
+        fn complete_load(&mut self) {
+            self.loading = false;
+        }
+    }
+
+    fn entries() -> Vec<FirmwareEntry> {
+        vec![
+            FirmwareEntry { label: "2.12.2".into(), image: "d2.bin".into(), manifest: "d2.json".into(), debug_image: Some("d2.bin".into()), stock: false },
+            FirmwareEntry { label: "2.12.1".into(), image: "r1.bin".into(), manifest: "r1.json".into(), debug_image: None, stock: false },
+            FirmwareEntry { label: "2.10.4".into(), image: "r4.bin".into(), manifest: "r4.json".into(), debug_image: Some("d4.bin".into()), stock: false },
+        ]
+    }
+
+    #[test]
+    fn unchecking_restores_the_full_list() {
+        let mut ctx = Context::default();
+        let mut st = St::new(entries());
+
+        st.frame(&ctx, false); // layout, checkbox unchecked
+        st.frame(&ctx, true);  // check DEBUG -> arms the filter...
+        assert_eq!(st.debug_sel, true, "check must arm the filter");
+        st.complete_load();    // the fetch completes
+        st.frame(&ctx, false); // ...the narrowed list renders the NEXT frame
+        assert_eq!(st.listed_len, 2, "checked: only debug-capable list");
+        st.frame(&ctx, false); // settle
+        assert_eq!(st.listed_len, 2);
+        st.frame(&ctx, true);  // uncheck DEBUG -> disarms the filter...
+        assert_eq!(st.debug_sel, false, "uncheck must disarm the filter");
+        st.frame(&ctx, false); // ...the full list renders the NEXT frame
+        assert_eq!(st.listed_len, 3, "unchecked: the full list must restore");
+        st.frame(&ctx, false); // settle
+        assert_eq!(st.listed_len, 3);
+    }
+
+    /// THE FIELD REPORT: the uncheck click lands while the debug image is
+    /// still downloading.  The checkbox must not be disabled by the load,
+    /// or the click is swallowed and the filtered list looks stuck.
+    #[test]
+    fn unchecking_during_a_load_registers() {
+        let mut ctx = Context::default();
+        let mut st = St::new(entries());
+
+        st.frame(&ctx, false); // layout
+        st.frame(&ctx, true);  // check DEBUG -> filtered, load in flight
+        assert_eq!(st.debug_sel, true);
+        st.frame(&ctx, false); // settle; the load is STILL in flight
+        assert_eq!(st.loading, true, "scenario requires a load in flight");
+        st.frame(&ctx, true);  // uncheck DURING the load
+        assert_eq!(
+            st.debug_sel, false,
+            "the uncheck click was swallowed by the loading gate",
+        );
+        st.frame(&ctx, false); // the full list renders the NEXT frame
+        assert_eq!(st.listed_len, 3);
+        st.complete_load();
+    }
+}
